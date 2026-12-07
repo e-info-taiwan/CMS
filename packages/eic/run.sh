@@ -9,7 +9,8 @@ gcsfuse --debug_gcs --debug_fuse $GCS_BUCKET $MNT_DIR
 echo "Mounting completed."
 
 # Run the web service on container startup on the background.
-yarn run db-migrate
+node scripts/prepare-runtime-schema.js || exit 1
+yarn run db-migrate || exit 1
 
 #for http/2 proxy
 if [ "$IS_UI_DISABLED" = "true" ]
