@@ -52,10 +52,14 @@ export async function fetchClientDocument(
         // Pin the validated DNS answer for the connection; never follow redirects.
         lookup: ((
           _host: string,
-          _options: unknown,
-          callback: (error: null, address: string, family: number) => void
-        ) =>
-          callback(null, addresses[0].address, addresses[0].family)) as never,
+          options: { all?: boolean },
+          callback: (...args: unknown[]) => void
+        ) => {
+          // Node's autoSelectFamily requests all addresses (Node 20+).
+          // Both forms must use only the already validated DNS answers.
+          if (options.all) callback(null, addresses)
+          else callback(null, addresses[0].address, addresses[0].family)
+        }) as never,
       },
       (res) => {
         if (

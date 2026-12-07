@@ -51,6 +51,26 @@ Admin/moderator 依 Keystone ACL 讀文章；editor/contributor **只讀自己�
 
 ## 設定
 
+### e-info dev 部署
+
+dev endpoint 為 `https://cms-dev.e-info.org.tw/mcp`。具備 GCP 權限的管理者可執行
+`bash scripts/enable-mcp-dev.sh`：建立獨立的 Secret Manager transaction key、僅授予
+現有 dev service account 該密鑰的讀取權，並啟用 MCP／寫入／AI。
+腳本不輪替既有密鑰、不修改 prod；Google OAuth 與 SESSION_SECRET 沿用 dev 設定。
+ChatGPT 使用 `https://chatgpt.com/oauth/client.json` CIMD；Claude 可選 DCR。
+DCR 僅允許兩平台的精確 callback，不使用 wildcard。
+若平台管理頁提供其他 callback／CIMD URL，必須先審查並明確加入 allowlist。
+
+容器啟動前會執行 `scripts/prepare-runtime-schema.js`。建置和執行環境的照片 AI
+開關可能不同，造成 GraphQL filters 不一致；此腳本只更新 GraphQL metadata，
+且先要求產生的 Prisma schema 與映像內檔案完全一致，之後仍執行正常 migrations。
+Prisma 不一致或 migration 失敗會停止啟動，不會執行 db push 或略過 migration。
+
+2026-12-07 修復既有 dev 映像時，Cloud Run 啟動命令加上相同的 schema 檢查與
+GraphQL 同步，以及 `clients.ts` 的 Node 24 DNS callback 相容性修正。
+後續建置須一併包含 `clients.ts` 與上述腳本；新映像含腳本後，臨時命令會直接交由 `run.sh` 處理，也可在
+新映像部署時用 `--command='' --args=''` 恢復 Dockerfile 的預設入口。
+
 以下為示意值，先於 dev 配置；不要把範例 domain、client ID 或密鑰原樣用於正式服務。
 
 ```dotenv
