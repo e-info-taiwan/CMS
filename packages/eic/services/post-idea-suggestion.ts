@@ -105,6 +105,11 @@ type PostResult = {
   tags: { name: string }[]
 }
 
+export type PostIdeaAccess = {
+  ownerId: number | null
+  readPosts: (args: { where: Record<string, unknown>; take?: number; orderBy?: unknown }) => Promise<PostResult[]>
+}
+
 type PostIdeaDebugPost = {
   id: string
   title: string
@@ -272,13 +277,15 @@ const withTimeout = <T>(
   promise: Promise<T>,
   timeoutMs: number,
   errorMessage: string
-) =>
-  Promise.race([
+) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
     promise,
     new Promise<T>((_, reject) => {
-      setTimeout(() => reject(new Error(errorMessage)), timeoutMs)
+      timer = setTimeout(() => reject(new Error(errorMessage)), timeoutMs)
     }),
-  ])
+  ]).finally(() => clearTimeout(timer))
+}
 
 const assertUserCanSuggestPostIdea = (context: KeystoneContext) => {
   const session = context.session as
@@ -461,9 +468,11 @@ const summarizeRawPost = (post: PostResult): PostIdeaDebugPost => ({
 async function findPostVectorCandidates({
   context,
   embedding,
+  access,
 }: {
   context: KeystoneContext
   embedding: number[]
+  access?: PostIdeaAccess
 }) {
   const config = envVar.postIdeaSuggestion
   const rows = (await context.prisma.$queryRawUnsafe(
@@ -471,7 +480,9 @@ async function findPostVectorCandidates({
             pv."sourcePreview",
             pv."embedding" <=> CAST($1 AS vector) AS distance
      FROM "PostVector" pv
-     WHERE pv."kind" = $2
+     JOIN "Post" owner_post ON owner_post.id = pv."post"
+     WHERE ($9::int IS NULL OR owner_post."createdBy" = $9)
+       AND pv."kind" = $2
        AND pv."model" = $3
        AND pv."embedding" IS NOT NULL
        AND (pv."embedding" <=> CAST($1 AS vector)) <= $4
@@ -495,7 +506,8 @@ async function findPostVectorCandidates({
     EXCLUDED_CATEGORY_SLUG,
     EXCLUDED_SECTION_SLUG,
     [...EXCLUDED_SUPPLEMENT_CATEGORY_SLUGS],
-    config.candidateLimit
+    config.candidateLimit,
+    access?.ownerId ?? null
   )) as PostVectorCandidateRow[]
 
   return rows
@@ -777,6 +789,27 @@ const POST_SELECT_FIELDS = {
   tags: { select: { name: true } },
 } as const
 
+// MCP reads use an ACL adapter before any content is scored or sent to Gemini.
+async function readIdeaPosts(
+  context: KeystoneContext,
+  args: {
+    where: Record<string, unknown>
+    select: typeof POST_SELECT_FIELDS
+    take?: number
+    orderBy?: unknown
+  },
+  access?: PostIdeaAccess
+): Promise<PostResult[]> {
+  if (access) {
+    return access.readPosts({
+      where: args.where,
+      take: args.take,
+      orderBy: args.orderBy,
+    })
+  }
+  return context.prisma.Post.findMany(args)
+}
+
 // 先放寬取得核心詞或勾選角度有命中的文章，最後再依核心位置、
 // 勾選詞命中數及向量距離排序，避免候選階段過早漏掉文章。
 async function findLexicalPosts({
@@ -785,7 +818,9 @@ async function findLexicalPosts({
   angleTerms,
   fallbackConceptTerms,
   limit,
+  access,
 }: {
+  access?: PostIdeaAccess
   context: KeystoneContext
   coreTerms: string[]
   angleTerms: string[]
@@ -814,7 +849,7 @@ async function findLexicalPosts({
   const findPosts = async (
     conditions: Array<(typeof angleConditions)[number]>
   ) =>
-    (await context.prisma.Post.findMany({
+    (await readIdeaPosts(context, {
       where: {
         AND: [
           { OR: conditions },
@@ -859,7 +894,7 @@ async function findLexicalPosts({
       select: POST_SELECT_FIELDS,
       take: limit,
       orderBy: { publishTime: 'desc' },
-    })) as PostResult[]
+    }, access)) as PostResult[]
 
   // 核心文章與泛角度文章分開取，避免大量近期角度文章把較舊的核心文章
   // 擠出候選池，導致它們沒有機會進入後續的相關性排序。
@@ -1225,7 +1260,8 @@ export async function suggestPostIdea(
   input: string,
   selectedKeywordsInput?: string[] | null,
   structuredInput?: unknown,
-  searchModeInput?: string | null
+  searchModeInput?: string | null,
+  access?: PostIdeaAccess
 ) {
   assertUserCanSuggestPostIdea(context)
 
@@ -1360,7 +1396,7 @@ export async function suggestPostIdea(
     []
   try {
     embedding = await tagEmbeddingService.generateVertexEmbedding(queryText)
-    vectorCandidates = await findPostVectorCandidates({ context, embedding })
+    vectorCandidates = await findPostVectorCandidates({ context, embedding, access })
   } catch (error) {
     console.error('[post-idea-suggestion] vector search error', error)
     throw new GraphQLError('無法查詢文章向量，請稍後再試', {
@@ -1393,6 +1429,7 @@ export async function suggestPostIdea(
       angleTerms,
       fallbackConceptTerms,
       limit: config.lexicalLimit,
+      access,
     })
   } catch (error) {
     console.error('[post-idea-suggestion] lexical search error', error)
@@ -1458,10 +1495,10 @@ export async function suggestPostIdea(
   const vectorOnlyIds = allIds.filter((id) => !lexicalPostsById.has(id))
   const fetchedPosts =
     vectorOnlyIds.length > 0
-      ? ((await context.prisma.Post.findMany({
+      ? ((await readIdeaPosts(context, {
           where: { id: { in: vectorOnlyIds } },
           select: POST_SELECT_FIELDS,
-        })) as PostResult[])
+        }, access)) as PostResult[])
       : []
   const postsById = new Map<number, PostResult>()
   for (const post of lexicalPosts) {

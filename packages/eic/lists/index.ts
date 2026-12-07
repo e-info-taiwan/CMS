@@ -29,6 +29,7 @@ import Timeline from './Timeline'
 import TimelineItem from './TimelineItem'
 import Topic from './Topic'
 import User from './User'
+import McpRecord from './McpRecord'
 
 export const listDefinition = {
   Ad,
@@ -62,4 +63,5 @@ export const listDefinition = {
   TimelineItem,
   Topic,
   User,
+  McpRecord,
 }

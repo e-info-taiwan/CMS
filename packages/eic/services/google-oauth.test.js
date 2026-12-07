@@ -223,6 +223,19 @@ test('findOrBootstrapCmsUser reuses existing User role, blocks unlisted emails w
     }),
   }
 
+  const mcpRejected = await findOrBootstrapCmsUser(
+    emptyDbContext,
+    {
+      sub: 'sub-3',
+      email: 'first.admin@gmail.com',
+      emailVerified: true,
+      name: 'First Admin',
+    },
+    { allowBootstrap: false }
+  )
+  expect(mcpRejected).toBeNull()
+  expect(createFirstAdmin).not.toHaveBeenCalled()
+
   const bootstrapped = await findOrBootstrapCmsUser(emptyDbContext, {
     sub: 'sub-3',
     email: 'first.admin@gmail.com',

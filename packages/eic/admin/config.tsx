@@ -17,6 +17,20 @@ export const components = {
         {data?.postIdeaSuggestionsEnabled && (
           <NavItem href="/post-idea-suggestions">報題建議</NavItem>
         )}
+        {data?.mcpEnabled && (
+          <li>
+            <a
+              href="/mcp-connections"
+              style={{
+                display: 'block',
+                padding: '8px 24px',
+                color: 'inherit',
+              }}
+            >
+              MCP 連線
+            </a>
+          </li>
+        )}
         <ListNavItems lists={lists} />
       </NavigationContainer>
     )

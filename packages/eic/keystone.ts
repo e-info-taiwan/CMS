@@ -31,6 +31,11 @@ import express from 'express'
 import { statelessSessions } from '@keystone-6/core/session'
 import { withGoogleAuth } from './services/google-oauth'
 import { ACL } from './type'
+import { registerMcpRoutes } from './mcp'
+import { readMcpConfig } from './mcp/config'
+import { createDraftRunner } from './mcp/drafts'
+
+const mcpConfig = readMcpConfig()
 
 const session = statelessSessions(appConfig.session)
 
@@ -84,7 +89,7 @@ const extendPrismaSchemaWithVectors = (schema: string) => {
   return nextSchema
 }
 
-export default withGoogleAuth(
+const keystoneConfig = withGoogleAuth(
   config({
     db: {
       provider: appConfig.database.provider,
@@ -141,6 +146,10 @@ export default withGoogleAuth(
       return {
         // For RSS feed generation for querying posts by rssTarget with where clause
         query: {
+          mcpEnabled: graphql.field({
+            type: graphql.nonNull(graphql.Boolean),
+            resolve: (_source, _args, context) => !!context.session?.data && mcpConfig.enabled,
+          }),
           postIdeaSuggestionsEnabled: graphql.field({
             type: graphql.nonNull(graphql.Boolean),
             resolve: (_source, _args, context) =>
@@ -397,6 +406,7 @@ export default withGoogleAuth(
         data: { status: 'healthy' },
       },
       extendExpressApp: (app, context) => {
+        registerMcpRoutes(app, context, mcpConfig, undefined, mcpConfig.writeEnabled ? createDraftRunner(keystoneConfig, context.prisma) : undefined)
         // This middleware is available in Express v4.16.0 onwards
         // Set to 50mb because DraftJS Editor playload could be really large
         const jsonBodyParser = express.json({ limit: '50mb' })
@@ -422,3 +432,20 @@ Disallow: /`)
     },
   })
 )
+
+export default keystoneConfig
+
+// Cloud Run Job / cron entry point; merely exporting it never starts a worker.
+export async function mcpScheduleWorker(
+  context: import('@keystone-6/core/types').KeystoneContext,
+  apply = false
+) {
+  if (!mcpConfig.enabled || !mcpConfig.writeEnabled)
+    throw new Error('MCP writes are disabled')
+  const { runScheduledPosts } = await import('./mcp/scheduled-posts')
+  return runScheduledPosts(
+    context,
+    createDraftRunner(keystoneConfig, context.prisma),
+    apply
+  )
+}

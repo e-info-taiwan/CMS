@@ -5,5 +5,6 @@ import { gql } from '@keystone-6/core/admin-ui/apollo'
 export const POST_IDEA_FEATURE = gql`
   query PostIdeaFeature {
     postIdeaSuggestionsEnabled
+    mcpEnabled
   }
 `

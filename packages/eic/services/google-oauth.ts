@@ -316,7 +316,8 @@ async function findUserByEmailCaseInsensitive(
 
 export async function findOrBootstrapCmsUser(
   context: KeystoneContext,
-  googleIdentity: VerifiedGoogleIdentity
+  googleIdentity: VerifiedGoogleIdentity,
+  options: { allowBootstrap?: boolean } = {}
 ): Promise<CmsAuthenticatedUser | null> {
   const sudoPrisma = context.sudo().prisma as unknown as PrismaClientWithUser
   const normalizedEmail = googleIdentity.email.trim().toLowerCase()
@@ -328,6 +329,8 @@ export async function findOrBootstrapCmsUser(
   if (existingUser) {
     return existingUser
   }
+
+  if (options.allowBootstrap === false) return null
 
   const bootstrapFirstUser = async (
     tx: PrismaClientWithUser
@@ -536,7 +539,11 @@ export function registerGoogleOAuthRoutes(
       })
 
       const reqContext = await commonContext.withRequest(req, res)
-      const cmsUser = await findOrBootstrapCmsUser(reqContext, googleIdentity)
+      // returnTo is inside the signed, nonce-bound OAuth state. MCP flows may
+      // only connect existing users, even when the CMS database is empty.
+      const cmsUser = await findOrBootstrapCmsUser(reqContext, googleIdentity, {
+        allowBootstrap: !statePayload.returnTo.startsWith('/mcp-'),
+      })
 
       if (!cmsUser || !cmsUser.role) {
         console.warn('[登入日誌] Google OAuth 登入失敗:', {

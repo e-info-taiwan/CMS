@@ -907,6 +907,18 @@ model User {
   @@index([updatedById])
 }
 
+model McpRecord {
+  id         Int       @id @default(autoincrement())
+  key        String    @unique @default("")
+  kind       String    @default("")
+  payload    Json?
+  expiresAt  DateTime
+  consumedAt DateTime?
+
+  @@index([kind])
+  @@index([expiresAt])
+}
+
 enum MemberSubscriptionNewsletterNameType {
   daily
   weekly

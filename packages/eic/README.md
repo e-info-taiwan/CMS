@@ -1,5 +1,10 @@
 # @mirrormedia/lilith-eic
 
+## 開發設計文件
+
+- [MCP 開發設計](../../docs/mcp-development.md)：共用 Google 登入的 MCP 架構、ChatGPT／Claude OAuth 相容、tools、權限與驗收規劃。
+- [MCP 設定與操作](mcp/README.md)：28 個 tools（查詢、AI、圖文編輯、發布／排程、照片上傳與分類標籤維護）、scopes、部署與驗證狀態。
+
 ## Preface
 此Repo
 - 使用[KeystoneJS 6](https://keystonejs.com/docs)來產生CMS服務。

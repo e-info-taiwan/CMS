@@ -16,7 +16,10 @@
     "backfill-post-vectors": "node scripts/backfill-post-vectors.js",
     "backfill-rss-article-title-embeddings": "node scripts/backfill-rss-article-title-embeddings.js",
     "build": "keystone build",
-    "postinstall": "test -n \"$WINDOWS_ONLY\" || patch-package && keystone postinstall --fix"
+    "postinstall": "test -n \"$WINDOWS_ONLY\" || patch-package && keystone postinstall --fix",
+    "test:mcp": "jest --config mcp/jest.config.js --runInBand",
+    "mcp:cleanup": "node scripts/cleanup-mcp-records.js",
+    "mcp:publish-due": "node scripts/publish-scheduled-posts.js"
   },
   "repository": {
     "type": "git",
@@ -34,7 +37,13 @@
     "express": "^4.17.1",
     "http-proxy-middleware": "^2.0.3",
     "http2-proxy": "^5.0.53",
-    "patch-package": "^6.4.7"
+    "patch-package": "^6.4.7",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "zod": "3.25.76",
+    "ipaddr.js": "1.9.1",
+    "zod-to-json-schema": "3.25.2",
+    "image-size": "1.2.1",
+    "graphql-upload": "15.0.2"
   },
   "resolutions": {
     "**/next": "13.3.4",
@@ -43,6 +52,8 @@
     "**/@azure/msal-node": "3.7.2"
   },
   "devDependencies": {
+    "jest": "^28",
+    "babel-jest": "^28.1.3",
     "typescript": "^4.7.4"
   }
 }
