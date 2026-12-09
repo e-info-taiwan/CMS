@@ -20,6 +20,9 @@ jest.mock('../services/post-title-similarity', () => ({
 jest.mock('../services/post-idea-suggestion', () => ({
   suggestPostIdea: jest.fn(),
 }))
+jest.mock('../services/ai-post-tags-suggestion', () => ({
+  suggestAndApplyPostTags: jest.fn(),
+}))
 const { executeAi, ideaAccess } = require('./advanced-tools')
 const { executeTool, toolVisible, scopesFor } = require('./tools')
 const { checkTagNameSimilarity } = require('../services/tag-similarity-check')
@@ -36,6 +39,80 @@ const identity = {
   clientId: 'test',
 }
 beforeEach(() => jest.clearAllMocks())
+
+test('post tag suggestions fail closed before AI and expose only ACL-visible candidates without applying changes', async () => {
+  const {
+    suggestAndApplyPostTags,
+  } = require('../services/ai-post-tags-suggestion')
+  const { postTagAccess } = require('./advanced-tools')
+  const context = {
+    query: {
+      Post: { findMany: jest.fn(async () => []) },
+      Tag: {
+        findMany: jest.fn(async () => [
+          { id: '2', name: 'Visible', isFeatured: true },
+        ]),
+      },
+    },
+  }
+  await expect(
+    executeAi('suggest_post_tags', { postId: '9' }, context, identity)
+  ).rejects.toThrow('NOT_FOUND')
+  expect(suggestAndApplyPostTags).not.toHaveBeenCalled()
+  context.query.Post.findMany.mockResolvedValue([
+    { id: '9', content: { blocks: [{ text: 'Allowed content' }] }, tags: [] },
+  ])
+  suggestAndApplyPostTags.mockImplementation(async (_context, _id, access) => {
+    expect((await access.readPost()).content.blocks[0].text).toBe(
+      'Allowed content'
+    )
+    expect(
+      await access.filterTags([
+        { id: 1, name: 'Hidden' },
+        { id: 2, name: 'Stale' },
+      ])
+    ).toEqual([{ id: 2, name: 'Visible', isFeatured: true }])
+    return {
+      targetCount: 8,
+      possibleTypos: [],
+      candidates: [
+        {
+          kind: 'existing',
+          suggestedName: 'Hidden',
+          existingTag: { id: '1', name: 'Hidden' },
+        },
+        {
+          kind: 'existing',
+          suggestedName: 'Stale',
+          existingTag: { id: '2', name: 'Stale' },
+        },
+        { kind: 'new', suggestedName: 'New suggestion' },
+      ],
+    }
+  })
+  const result = await executeAi(
+    'suggest_post_tags',
+    { postId: '9' },
+    context,
+    identity
+  )
+  expect(result.applied).toBe(false)
+  expect(result.candidates).toHaveLength(2)
+  expect(JSON.stringify(result)).not.toContain('Hidden')
+  expect(JSON.stringify(result)).not.toContain('Stale')
+  expect(context.query.Post.findMany.mock.calls[0][0].where.AND).toContainEqual(
+    { createdBy: { id: { equals: '1' } } }
+  )
+  expect(scopesFor('suggest_post_tags')).toEqual(['cms:read', 'cms:ai'])
+  expect(
+    toolVisible(
+      'suggest_post_tags',
+      { ...identity, scopes: ['cms:read'] },
+      { config: { ...config, aiEnabled: true } }
+    )
+  ).toBe(false)
+  expect(await postTagAccess(context, identity, '9').filterTags([])).toEqual([])
+})
 
 test('tag similarity re-reads candidates through ACL and does not return hidden candidates or service fields', async () => {
   checkTagNameSimilarity.mockResolvedValue({

@@ -21,9 +21,11 @@ export const draftFields = {
   title: z.string().trim().min(1).max(1000),
   subtitle: z.string().max(1000),
   briefText: z.string().max(4000),
+  briefBlocks: contentBlocks,
   contentText: z.string().max(50000),
   contentBlocks,
   citationsText: z.string().max(8000),
+  citationsBlocks: contentBlocks,
   otherByline: z.string().max(1000),
   style: z.enum(['default', 'editor']),
   heroImageId: itemId.nullable(),
@@ -40,11 +42,21 @@ export const draftFields = {
   reviewerIds: itemIds,
   writerIds: itemIds,
   sourceIds: itemIds,
+  relatedPostIds: itemIds,
 }
-const exclusiveContent = (input: {
-  contentText?: string
-  contentBlocks?: unknown
-}) => input.contentText === undefined || input.contentBlocks === undefined
+const exclusiveContent = (input: Record<string, unknown>) =>
+  ['content', 'brief', 'citations'].every(
+    (field) =>
+      input[`${field}Text`] === undefined ||
+      input[`${field}Blocks`] === undefined
+  )
+
+export const previewDraftSchema = z
+  .object(draftFields)
+  .partial()
+  .extend({ title: draftFields.title })
+  .strict()
+  .refine(exclusiveContent)
 
 export const draftSchemas = {
   create_post_draft: z
@@ -238,8 +250,11 @@ export async function executeDraft(
   if (
     identity.user.role === 'contributor' &&
     (Object.keys(changes).some((key) => key in relationFields) ||
-      ('contentBlocks' in changes &&
-        changes.contentBlocks?.some((block) => block.type === 'image')))
+      [
+        changes.contentBlocks,
+        changes.briefBlocks,
+        changes.citationsBlocks,
+      ].some((blocks) => blocks?.some((block) => block.type === 'image')))
   )
     throw new ToolError('FORBIDDEN')
   return runner(identity, async (context) => {
@@ -280,6 +295,10 @@ export async function executeDraft(
       data.citations = draftText(changes.citationsText)
     if (changes.contentBlocks !== undefined)
       data.content = await richContent(context, changes.contentBlocks)
+    if (changes.briefBlocks !== undefined)
+      data.brief = await richContent(context, changes.briefBlocks)
+    if (changes.citationsBlocks !== undefined)
+      data.citations = await richContent(context, changes.citationsBlocks)
     if (changes.title !== undefined) data.title = changes.title
     if (changes.subtitle !== undefined) data.subtitle = changes.subtitle
     if (changes.briefText !== undefined)

@@ -2,28 +2,131 @@ import { z } from 'zod'
 import type { KeystoneContext } from '@keystone-6/core/types'
 import { itemId, PHOTO_FIELDS } from './editorial'
 import { ToolError } from './errors'
+import { escapeHtml } from './crypto'
+
+const range = {
+  offset: z.number().int().min(0),
+  length: z.number().int().min(1),
+}
+export const safeContentUrl = z
+  .string()
+  .max(2048)
+  .refine((value) => {
+    try {
+      const url = new URL(value)
+      return (
+        /^https?:$/.test(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        !/[<>"'`\\]/.test(value) &&
+        [...value].every(
+          (char) => char.charCodeAt(0) > 32 && char.charCodeAt(0) !== 127
+        )
+      )
+    } catch {
+      return false
+    }
+  }, 'An absolute HTTP(S) URL without credentials is required')
+const formatting = {
+  styles: z
+    .array(
+      z
+        .object({
+          ...range,
+          style: z.enum(['BOLD', 'ITALIC', 'UNDERLINE', 'SUB', 'SUP']),
+        })
+        .strict()
+    )
+    .max(200)
+    .optional(),
+  links: z
+    .array(z.object({ ...range, url: safeContentUrl }).strict())
+    .max(100)
+    .optional(),
+  annotations: z
+    .array(z.object({ ...range, text: z.string().min(1).max(4000) }).strict())
+    .max(30)
+    .optional(),
+}
+function validRanges(
+  block: { text: string } & {
+    styles?: Array<{ offset: number; length: number }>
+    links?: Array<{ offset: number; length: number }>
+    annotations?: Array<{ offset: number; length: number }>
+  }
+) {
+  const boundary = (n: number) =>
+    n === 0 ||
+    n === block.text.length ||
+    !(
+      block.text.charCodeAt(n) >= 0xdc00 &&
+      block.text.charCodeAt(n) <= 0xdfff &&
+      block.text.charCodeAt(n - 1) >= 0xd800 &&
+      block.text.charCodeAt(n - 1) <= 0xdbff
+    )
+  const entities = [...(block.links || []), ...(block.annotations || [])].sort(
+    (a, b) => a.offset - b.offset
+  )
+  return (
+    [...(block.styles || []), ...entities].every(
+      (r) =>
+        r.offset + r.length <= block.text.length &&
+        boundary(r.offset) &&
+        boundary(r.offset + r.length)
+    ) &&
+    entities.every(
+      (r, i) =>
+        !i || r.offset >= entities[i - 1].offset + entities[i - 1].length
+    )
+  )
+}
+
+export function textContent(text: string) {
+  return {
+    blocks: text.split('\n').map((line, index) => ({
+      key: index.toString(36),
+      type: 'unstyled',
+      text: line,
+      depth: 0,
+      inlineStyleRanges: [],
+      entityRanges: [],
+      data: {},
+    })),
+    entityMap: {},
+  }
+}
 
 export const contentBlocks = z
   .array(
     z.discriminatedUnion('type', [
       z
-        .object({ type: z.literal('paragraph'), text: z.string().max(50000) })
+        .object({
+          type: z.literal('paragraph'),
+          text: z.string().max(50000),
+          ...formatting,
+        })
         .strict(),
       z
         .object({
           type: z.literal('heading'),
           text: z.string().max(1000),
-          level: z.enum(['2', '3']),
+          level: z.enum(['2', '3', '4']),
+          ...formatting,
         })
         .strict(),
       z
-        .object({ type: z.literal('quote'), text: z.string().max(4000) })
+        .object({
+          type: z.literal('quote'),
+          text: z.string().max(4000),
+          ...formatting,
+        })
         .strict(),
       z
         .object({
           type: z.literal('list_item'),
           text: z.string().max(4000),
           ordered: z.boolean().default(false),
+          ...formatting,
         })
         .strict(),
       z
@@ -43,7 +146,19 @@ export const contentBlocks = z
         (sum, block) => sum + ('text' in block ? block.text.length : 0),
         0
       ) <= 50000 &&
-      blocks.filter((block) => block.type === 'image').length <= 50
+      blocks.filter((block) => block.type === 'image').length <= 50 &&
+      blocks.every((block) => !('text' in block) || validRanges(block)) &&
+      blocks.reduce(
+        (sum, block) =>
+          sum +
+          ('annotations' in block
+            ? (block.annotations || []).reduce(
+                (n, note) => n + note.text.length,
+                0
+              )
+            : 0),
+        0
+      ) <= 50000
   )
 
 export async function richContent(
@@ -65,6 +180,7 @@ export async function richContent(
   if (photos.length !== ids.length || photos.some((photo) => !photo.imageFile))
     throw new ToolError('RELATED_ITEM_NOT_FOUND')
   const entityMap: Record<string, unknown> = {}
+  let nextEntity = input.length
   const blocks = input.map((block, index) => {
     const base = {
       key: index.toString(36),
@@ -87,6 +203,7 @@ export async function richContent(
           resized: photo.resized,
           resizedWebp: photo.resizedWebp,
           desc: block.caption,
+          captionRichText: textContent(block.caption),
           url: '',
           alignment: block.alignment,
         },
@@ -100,7 +217,7 @@ export async function richContent(
     }
     const type =
       block.type === 'heading'
-        ? `header-${block.level === '2' ? 'two' : 'three'}`
+        ? `header-${{ '2': 'two', '3': 'three', '4': 'four' }[block.level]}`
         : block.type === 'quote'
         ? 'blockquote'
         : block.type === 'list_item'
@@ -108,7 +225,37 @@ export async function richContent(
           ? 'ordered-list-item'
           : 'unordered-list-item'
         : 'unstyled'
-    return { ...base, type, text: block.text, entityRanges: [] }
+    const entityRanges = [
+      ...(block.links || []).map(({ offset, length, url }) => {
+        const key = nextEntity++
+        entityMap[key] = { type: 'LINK', mutability: 'MUTABLE', data: { url } }
+        return { offset, length, key }
+      }),
+      ...(block.annotations || []).map(({ offset, length, text }) => {
+        const key = nextEntity++
+        const bodyHTML = text
+          .split('\n')
+          .map((line) => `<p>${escapeHtml(line)}</p>`)
+          .join('')
+        entityMap[key] = {
+          type: 'ANNOTATION',
+          mutability: 'MUTABLE',
+          data: {
+            rawContentState: textContent(text),
+            bodyHTML,
+            bodyEscapedHTML: escapeHtml(bodyHTML),
+          },
+        }
+        return { offset, length, key }
+      }),
+    ].sort((a, b) => a.offset - b.offset)
+    return {
+      ...base,
+      type,
+      text: block.text,
+      inlineStyleRanges: block.styles || [],
+      entityRanges,
+    }
   })
   if (!blocks.length)
     blocks.push({
@@ -120,5 +267,20 @@ export async function richContent(
       text: '',
       entityRanges: [],
     })
-  return { blocks, entityMap }
+  // Atomic-only and adjacent images need editable cursor positions in DraftJS.
+  const padded: typeof blocks = []
+  const empty = () => ({
+    ...textContent('').blocks[0],
+    key: `p${padded.length.toString(36)}`,
+  })
+  for (const block of blocks) {
+    if (
+      block.type === 'atomic' &&
+      (!padded.length || padded[padded.length - 1].type === 'atomic')
+    )
+      padded.push(empty())
+    padded.push(block)
+  }
+  if (padded[padded.length - 1].type === 'atomic') padded.push(empty())
+  return { blocks: padded, entityMap }
 }

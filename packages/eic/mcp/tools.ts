@@ -36,6 +36,13 @@ import {
 import type { McpConfig } from './config'
 import type { Store } from './store'
 import { PostSchedule, scheduleKey } from './schedule-store'
+import {
+  submissionSchemas,
+  submissionDescriptions,
+  submissionAllowed,
+  submissionAvailable,
+  executeSubmission,
+} from './submission-tools'
 export { ToolError } from './errors'
 export type ToolRuntime = {
   config: McpConfig
@@ -49,6 +56,7 @@ const page = {
   cursor: z.string().max(2048).optional(),
 }
 const schemas = {
+  ...submissionSchemas,
   ...editorialSchemas,
   ...aiSchemas,
   ...postSchemas,
@@ -73,6 +81,15 @@ const schemas = {
 }
 export type ToolName = keyof typeof schemas
 const descriptors = [
+  ...Object.entries(submissionDescriptions).map(([name, description]) => ({
+    name,
+    description,
+  })),
+  {
+    name: 'suggest_post_tags',
+    description:
+      '以可讀文章內文呼叫既有 AI 標籤建議，回傳既有與新標籤候選及可能錯字；會使用 AI 配額。不會建立或連結標籤，確認後另用 create_tag／update_post_draft 或 update_post 套用。',
+  },
   {
     name: 'update_post',
     description:
@@ -238,6 +255,15 @@ export async function executeTool(
     throw new ToolError('UNKNOWN_TOOL')
   const parsed = schemas[name as ToolName].safeParse(args ?? {})
   if (!parsed.success) throw new ToolError('INVALID_ARGUMENTS')
+  if (Object.prototype.hasOwnProperty.call(submissionSchemas, name)) {
+    if (!submissionAvailable(name)) throw new ToolError('FEATURE_DISABLED')
+    return executeSubmission(
+      name as keyof typeof submissionSchemas,
+      parsed.data,
+      context,
+      identity
+    )
+  }
   const ai = Object.prototype.hasOwnProperty.call(aiSchemas, name)
   const write =
     Object.prototype.hasOwnProperty.call(postSchemas, name) ||
@@ -354,11 +380,30 @@ export async function executeTool(
         POST_VERSION_FIELDS +
         (identity.user.role === 'contributor'
           ? ''
+          : ' relatedPosts(take: 100, orderBy: { id: asc }) { id }') +
+        (identity.user.role === 'contributor'
+          ? ''
           : ' tags(take: 100, orderBy: { id: asc }) { id name } categories(take: 100, orderBy: { id: asc }) { id name } section { id name } classify { id name } topic { id title } heroImage { id name imageFile { url } } ogImage { id name } locations(take: 100, orderBy: { id: asc }) { id name } reporters(take: 100, orderBy: { id: asc }) { id name } stringers(take: 100, orderBy: { id: asc }) { id name } translators(take: 100, orderBy: { id: asc }) { id name } reviewers(take: 100, orderBy: { id: asc }) { id name } writers(take: 100, orderBy: { id: asc }) { id name } sources(take: 100, orderBy: { id: asc }) { id name }'),
     })
     if (!rows.length) throw new ToolError('NOT_FOUND')
     const row = rows[0],
       text = plainText(row.content)
+    const relatedPosts = row.relatedPosts?.length
+      ? await context.query.Post.findMany({
+          where: {
+            AND: [
+              {
+                id: {
+                  in: row.relatedPosts.map((post: { id: string }) => post.id),
+                },
+              },
+              postAccess(identity),
+            ],
+          },
+          take: 100,
+          query: 'id title',
+        })
+      : []
     const binding = hash(
       JSON.stringify({
         ...bindingBase,
@@ -406,6 +451,7 @@ export async function executeTool(
       reviewers: row.reviewers,
       writers: row.writers,
       sources: row.sources,
+      relatedPosts,
       otherByline: row.otherByline,
       style: row.style,
       citationsText: plainText(row.citations).slice(0, 8000),
@@ -617,6 +663,12 @@ export function toolVisible(
   identity: Identity,
   runtime?: ToolRuntime
 ) {
+  if (Object.prototype.hasOwnProperty.call(submissionSchemas, name))
+    return (
+      identity.scopes.includes('cms:read') &&
+      submissionAllowed(name, identity.user.role) &&
+      submissionAvailable(name)
+    )
   if (publishingTool(name) && !publishingRole(identity.user.role)) return false
   if (!scopesFor(name).every((scope) => identity.scopes.includes(scope)))
     return false

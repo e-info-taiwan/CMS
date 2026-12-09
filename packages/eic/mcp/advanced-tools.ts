@@ -4,8 +4,13 @@ import envVar from '../environment-variables'
 import type { PostIdeaAccess } from '../services/post-idea-suggestion'
 import type { Identity } from './provider'
 import { ToolError } from './errors'
+import { readablePost } from './drafts'
+import type { PostTagAccess } from '../services/ai-post-tags-suggestion'
 
 export const aiSchemas = {
+  suggest_post_tags: z
+    .object({ postId: z.string().regex(/^[1-9][0-9]{0,9}$/) })
+    .strict(),
   check_tag_similarity: z
     .object({ name: z.string().trim().min(1).max(500) })
     .strict(),
@@ -26,6 +31,8 @@ export const aiSchemas = {
 }
 export type AiTool = keyof typeof aiSchemas
 export function aiAvailable(name: string): boolean {
+  if (name === 'suggest_post_tags')
+    return envVar.featureToggle.postVector && envVar.featureToggle.tagVector
   if (name === 'check_tag_similarity')
     return (
       envVar.featureToggle.tagVector &&
@@ -50,6 +57,51 @@ function ownerFilter(identity: Identity) {
   return ['admin', 'moderator'].includes(identity.user.role)
     ? {}
     : { createdBy: { id: { equals: identity.user.id } } }
+}
+
+export function postTagAccess(
+  context: KeystoneContext,
+  identity: Identity,
+  postId: string
+): PostTagAccess {
+  return {
+    readPost: async () => {
+      const post = await readablePost(context, identity, postId)
+      return {
+        content: post.content,
+        tags: (post.tags || []).map((tag: { id: string }) => ({
+          id: Number(tag.id),
+        })),
+      }
+    },
+    filterTags: async (tags) => {
+      const visible = new Map<
+        number,
+        { id: number; name: string; isFeatured: boolean }
+      >()
+      for (let start = 0; start < tags.length; start += 100) {
+        const rows = await context.query.Tag.findMany({
+          where: {
+            id: {
+              in: tags.slice(start, start + 100).map((tag) => String(tag.id)),
+            },
+          },
+          take: 100,
+          query: 'id name isFeatured',
+        })
+        for (const row of rows)
+          visible.set(Number(row.id), {
+            id: Number(row.id),
+            name: String(row.name),
+            isFeatured: row.isFeatured === true,
+          })
+      }
+      return tags.flatMap((tag) => {
+        const row = visible.get(tag.id)
+        return row ? [row] : []
+      })
+    },
+  }
 }
 // Convert only the known existing service's Prisma to-one filter shape to the
 // GraphQL relationship shape. No caller-supplied filters reach this adapter.
@@ -120,6 +172,63 @@ export async function executeAi(
   )
     throw new ToolError('FORBIDDEN')
   if (!aiAvailable(name)) throw new ToolError('FEATURE_DISABLED')
+  if (name === 'suggest_post_tags') {
+    const access = postTagAccess(context, identity, input.postId as string)
+    await access.readPost()
+    const { suggestAndApplyPostTags } = await import(
+      '../services/ai-post-tags-suggestion'
+    )
+    const result = await suggestAndApplyPostTags(
+      context,
+      input.postId as string,
+      access
+    )
+    const visible = new Map(
+      (
+        await access.filterTags(
+          result.candidates.flatMap((candidate) =>
+            candidate.existingTag
+              ? [
+                  {
+                    ...candidate.existingTag,
+                    id: Number(candidate.existingTag.id),
+                  },
+                ]
+              : []
+          )
+        )
+      ).map((tag) => [String(tag.id), tag])
+    )
+    return {
+      applied: false,
+      targetCount: result.targetCount,
+      candidates: result.candidates.slice(0, 10).flatMap((candidate) => {
+        if (!candidate.existingTag)
+          return candidate.kind === 'new'
+            ? [
+                {
+                  kind: 'new',
+                  suggestedName: candidate.suggestedName.slice(0, 500),
+                },
+              ]
+            : []
+        const tag = visible.get(candidate.existingTag.id)
+        return tag
+          ? [
+              {
+                kind: tag.isFeatured ? 'featured-existing' : 'existing',
+                suggestedName: tag.name,
+                existingTag: { ...tag, id: String(tag.id) },
+              },
+            ]
+          : []
+      }),
+      possibleTypos: result.possibleTypos.slice(0, 30).map((item) => ({
+        original: item.original.slice(0, 500),
+        suggested: item.suggested.slice(0, 500),
+      })),
+    }
+  }
   if (name === 'check_tag_similarity') {
     const { checkTagNameSimilarity } = await import(
       '../services/tag-similarity-check'

@@ -1,12 +1,12 @@
 # EIC CMS MCP 開發設計
 
-狀態：28 個 tools 與 OAuth 已加入 repo；預設關閉，尚未部署及完成雙平台實機驗收。更新：2026-11-25。
+狀態：34 個 tools 與 OAuth 已加入 repo；功能開關預設關閉。本次 CMS 上稿擴充尚未部署，雙平台新功能仍需實機驗收。更新：2026-12-09。
 
-本文件保留架構決策與上線驗收要求。使用者已確認本次一併實作查詢、AI、圖文草稿、照片上傳與共用分類標籤維護，共 28 個 tools；具體設定與操作範例見 [MCP 設定與操作](../packages/eic/mcp/README.md)。
+本文件保留架構決策與上線驗收要求。查詢、AI、圖文草稿、照片上傳與共用分類標籤維護原有 28 個 tools；2026-12-09 依 einfo-editor 對照新增 6 個 CMS 工具，共 34 個，詳見 [功能對照](mcp-editor-comparison.md)。Google 文件與報表整合暫緩。具體設定與操作範例見 [MCP 設定與操作](../packages/eic/mcp/README.md)。
 
 實作摘要：官方 SDK 鎖定 `1.30.0`、HTTP tests 以 MCP `2025-11-25` 為基準；不宣稱已通過較新協定或平台實機驗收。OAuth store 使用單一 server-only `McpRecord`（以 kind 區分），grant 亦作 refresh family。AI／寫入分別由 `MCP_AI_TOOLS_ENABLED`／`MCP_WRITE_ENABLED` 控制，預設關閉，並需額外取得 `cms:ai`／`cms:write`；線上文章編輯與發布另需 `cms:publish`。連線採 connect-first HTTP 401，提供 tool securitySchemes metadata；未實作匿名 tool-level lazy linking。
 
-目前 73 個自動測試通過，5 個隔離 PostgreSQL 案例待執行。一般程式測試不能替代真實資料 ACL、Google OAuth、ChatGPT／Claude、多 instance 及部署驗收。
+自動測試涵蓋 OAuth、權限、交易、上稿與候選資料在送 AI 前的權限過濾；5 個隔離 PostgreSQL 案例需設定測試資料庫後執行。一般程式測試不能替代真實資料 ACL、Google OAuth、ChatGPT／Claude、多 instance 及部署驗收。
 
 ## 1. 目標與架構決策
 

@@ -26,6 +26,13 @@ export type PostTagCandidate = {
   existingTag?: { id: string; name: string; isFeatured: boolean }
 }
 
+// Optional ACL adapter for MCP. Filter candidates before they leave for Gemini,
+// not only when formatting the final response. The CMS UI retains its flow.
+export type PostTagAccess = {
+  readPost: () => Promise<{ content: unknown; tags: Array<{ id: number }> }>
+  filterTags: (tags: ExistingTagOption[]) => Promise<ExistingTagOption[]>
+}
+
 export function extractDraftToPlainParagraphs(
   content: RawDraftContentState | string | null | undefined
 ): string {
@@ -323,7 +330,8 @@ async function assertUserCanSuggestTagsForPost(
 async function buildExistingTagPool(
   context: KeystoneContext,
   concepts: string[],
-  currentTagIds: Set<number>
+  currentTagIds: Set<number>,
+  access?: PostTagAccess
 ): Promise<ExistingTagOption[]> {
   const pool = new Map<number, ExistingTagOption>()
   const add = (tag: ExistingTagOption) => {
@@ -366,7 +374,11 @@ async function buildExistingTagPool(
     )
   }
 
-  return [...pool.values()].slice(0, 60)
+  const candidates = [...pool.values()]
+  return (access ? await access.filterTags(candidates) : candidates).slice(
+    0,
+    60
+  )
 }
 
 function toExistingCandidate(tag: ExistingTagOption): PostTagCandidate {
@@ -387,7 +399,8 @@ function toExistingCandidate(tag: ExistingTagOption): PostTagCandidate {
  */
 export async function suggestAndApplyPostTags(
   context: KeystoneContext,
-  postIdInput: string | number
+  postIdInput: string | number,
+  access?: PostTagAccess
 ): Promise<SuggestPostTagsResult> {
   if (!envVar.featureToggle.postVector || !envVar.featureToggle.tagVector) {
     throw new GraphQLError('AI 標籤建議功能目前已停用', {
@@ -404,10 +417,12 @@ export async function suggestAndApplyPostTags(
 
   await assertUserCanSuggestTagsForPost(context, postId)
 
-  const post = await context.prisma.Post.findUnique({
-    where: { id: postId },
-    select: { content: true, tags: { select: { id: true } } },
-  })
+  const post = access
+    ? await access.readPost()
+    : await context.prisma.Post.findUnique({
+        where: { id: postId },
+        select: { content: true, tags: { select: { id: true } } },
+      })
 
   const plain = extractDraftToPlainParagraphs(
     post?.content as RawDraftContentState | string | null | undefined
@@ -418,7 +433,7 @@ export async function suggestAndApplyPostTags(
     })
   }
 
-  const currentTagIds = new Set(
+  const currentTagIds = new Set<number>(
     (post?.tags ?? []).map((tag: { id: number }) => tag.id)
   )
   let geminiSuggestions: string[]
@@ -463,7 +478,8 @@ export async function suggestAndApplyPostTags(
     existingTagPool = await buildExistingTagPool(
       context,
       geminiSuggestions,
-      currentTagIds
+      currentTagIds,
+      access
     )
     selection = await callGeminiForCandidateSelection({
       articleText: plain,
@@ -507,6 +523,8 @@ export async function suggestAndApplyPostTags(
       where: { name },
       select: { id: true, name: true, isFeatured: true },
     })
+    if (existing && access && !(await access.filterTags([existing])).length)
+      continue
     if (existing && !currentTagIds.has(existing.id)) {
       const candidate = toExistingCandidate(existing)
       if (

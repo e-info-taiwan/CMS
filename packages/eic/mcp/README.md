@@ -1,6 +1,6 @@
 # EIC CMS MCP
 
-28 個 tools 已實作（管理角色最多 28 個，editor 最多 26 個；依 scopes／功能開關再過濾），MCP／AI／寫入三個開關預設關閉。與 CMS 同 repo、同服務，沿用 Google 登入及既有 User；MCP 自行簽發 opaque bearer token，不接受 Google token 或 CMS cookie 直接呼叫 tools。完整架構及上線驗收項目見 [開發設計](../../../docs/mcp-development.md)。
+34 個 tools 已實作（管理角色最多 34 個，editor 最多 32 個；依 scopes／功能開關再過濾），MCP／AI／寫入三個開關預設關閉。與 CMS 同 repo、同服務，沿用 Google 登入及既有 User；MCP 自行簽發 opaque bearer token，不接受 Google token 或 CMS cookie 直接呼叫 tools。完整架構及上線驗收項目見 [開發設計](../../../docs/mcp-development.md)。2026-12-09 新增項目及參考 repo 對照見 [CMS 上稿功能補齊](../../../docs/mcp-editor-comparison.md)。
 
 ## 已提供的功能
 
@@ -140,7 +140,7 @@ AI tools 同時受 CMS 既有 `FEATURE_TOGGLE_TAG_VECTOR`、`TAG_SIMILARITY_CHEC
 {"postId":"123","expectedVersion":"<get_post回傳的64字元version>","changes":{"title":"更新後的標題"},"idempotencyKey":"draft-update-request-0001"}
 ```
 
-- `changes` 接受 title、subtitle、briefText、contentText 或 contentBlocks、citationsText、otherByline、style，以及下方列出的關聯 ID。未傳欄位不變；contentText 與 contentBlocks 互斥，皆**取代整個內文**。briefText／citationsText 同樣取代對應富文字欄位。
+- `changes` 接受 title、subtitle、briefText／briefBlocks、contentText／contentBlocks、citationsText／citationsBlocks、otherByline、style，以及下方列出的關聯 ID。未傳欄位不變；同一欄位的 Text 與 Blocks 互斥，皆**取代整個對應富文字欄位**。
 - 所有內容寫入仍經 Keystone `db.Post` API 的 list／field ACL、validation、tracking、內容轉換、編輯鎖及 afterOperation hooks；不使用 sudo。MCP 固定新增者及 draft 狀態。關聯先查詢可見性，再透過正常 connect/set/disconnect 寫入；Post 的分類歸屬驗證、作者手動排序 hook 仍會執行。
 - 更新先鎖 Post row，再讀取及比對版本；version 包含現有欄位、關聯 ID 與 updatedAt，所以 CMS 編輯造成的變動也會使舊 version 失效。兩個 MCP 更新以相同版本競爭時只允許一個成功；此機制不會替原 CMS 編輯器新增版本檢查。
 - Prisma 交易透過註冊於 Keystone 的固定 facade 與 AsyncLocalStorage 隔離，內容變更及 idempotency 結果同一交易提交。相同 user/client/tool/key 重試不重複寫入；相同 key 搭配不同參數回 `IDEMPOTENCY_CONFLICT`。紀錄保留 30 天，之後不可依賴該 key 去重。
@@ -183,9 +183,9 @@ AI tools 同時受 CMS 既有 `FEATURE_TOGGLE_TAG_VECTOR`、`TAG_SIMILARITY_CHEC
 }
 ```
 
-`contentBlocks` 支援 paragraph、heading（level 字串 2/3）、quote、list_item（ordered 布林）、image。最多 500 個區塊、50 張圖片、合計 50,000 個文字字元。圖片 entity 的 URL／尺寸由可讀 Photo 資料產生；不接受任意 DraftJS JSON 或嵌入 HTML。
+`contentBlocks`、`briefBlocks`、`citationsBlocks` 支援 paragraph、heading（level 字串 2/3/4）、quote、list_item（ordered 布林）、image。每個欄位最多 500 個區塊、50 張圖片、合計 50,000 個文字 UTF-16 units；註解文字另限合計 50,000。文字區塊可帶 styles、links、annotations，格式見 [範例](../../../docs/mcp-editor-comparison.md)。圖片 entity 的 URL／尺寸由可讀 Photo 資料產生，圖說同時寫入 captionRichText，前後補齊必要的空段落；不接受任意 DraftJS JSON 或嵌入 HTML。
 
-草稿單筆關聯：heroImageId、ogImageId、sectionId、classifyId、topicId，傳 null 清除。多筆關聯：tagIds、categoryIds、locationIds、reporterIds、stringerIds、translatorIds、reviewerIds、writerIds、sourceIds，更新時**完整取代**，[] 清空，省略保留。陣列最多 100 個不重複 ID。只需換分類或首圖時，changes 只傳相關 ID 即可，原內文圖片與格式保持不變。
+草稿單筆關聯：heroImageId、ogImageId、sectionId、classifyId、topicId，傳 null 清除。多筆關聯：tagIds、categoryIds、locationIds、reporterIds、stringerIds、translatorIds、reviewerIds、writerIds、sourceIds、relatedPostIds，更新時**完整取代**，[] 清空，省略保留。陣列最多 100 個不重複 ID。相關文章也受 owner／ACL 檢查，editor 不能藉關聯工具存取其他作者的文章。只需換分類或首圖時，changes 只傳相關 ID 即可，原內文圖片與格式保持不變。
 
 4. 維護共用分類或圖庫資訊前，以 `get_editorial_item` 取得 version，再更新：
 

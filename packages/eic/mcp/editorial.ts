@@ -199,6 +199,7 @@ export const relationFields: Record<
   reviewerIds: { field: 'reviewers', list: 'Author', many: true },
   writerIds: { field: 'writers', list: 'Author', many: true },
   sourceIds: { field: 'sources', list: 'Author', many: true },
+  relatedPostIds: { field: 'relatedPosts', list: 'Post', many: true },
 }
 export async function relationshipData(
   context: KeystoneContext,
@@ -216,7 +217,17 @@ export async function relationshipData(
       : [value as string]
     if (ids.length) {
       const visible = await context.query[list].findMany({
-        where: { id: { in: ids } },
+        where: {
+          id: { in: ids },
+          ...(list === 'Post' &&
+          !['admin', 'moderator'].includes(context.session?.data?.role)
+            ? {
+                createdBy: {
+                  id: { equals: String(context.session?.itemId || '') },
+                },
+              }
+            : {}),
+        },
         take: ids.length,
         query: 'id',
       })

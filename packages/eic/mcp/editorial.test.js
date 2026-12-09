@@ -360,6 +360,20 @@ test('draft binds images, tags, categories and bylines via existing Keystone rel
     sectionId: '1',
     categoryIds: ['1'],
     reporterIds: ['1'],
+    briefBlocks: [
+      {
+        type: 'paragraph',
+        text: 'Summary',
+        styles: [{ offset: 0, length: 7, style: 'ITALIC' }],
+      },
+    ],
+    citationsBlocks: [
+      {
+        type: 'paragraph',
+        text: 'Source',
+        links: [{ offset: 0, length: 6, url: 'https://example.org/source' }],
+      },
+    ],
     contentBlocks: [{ type: 'image', photoId: '1', caption: 'caption' }],
     idempotencyKey: 'create-draft-0001',
   })
@@ -370,6 +384,21 @@ test('draft binds images, tags, categories and bylines via existing Keystone rel
     tags: { connect: [{ id: '1' }] },
     categories: { connect: [{ id: '1' }] },
     reporters: { connect: [{ id: '1' }] },
+    brief: {
+      blocks: [
+        expect.objectContaining({
+          inlineStyleRanges: [{ offset: 0, length: 7, style: 'ITALIC' }],
+        }),
+      ],
+    },
+    citations: {
+      entityMap: expect.objectContaining({
+        1: expect.objectContaining({
+          type: 'LINK',
+          data: { url: 'https://example.org/source' },
+        }),
+      }),
+    },
     content: { entityMap: { 0: { data: { id: '1', desc: 'caption' } } } },
   })
   await expect(
