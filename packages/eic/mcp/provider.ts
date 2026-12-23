@@ -17,7 +17,7 @@ import {
 } from '@modelcontextprotocol/sdk/server/auth/errors.js'
 import { McpConfig, supportedScopes } from './config'
 import type { Store, Stored } from './store'
-import { ClientStore } from './clients'
+import { ClientStore, clientRedirectAllowed } from './clients'
 import { hash, randomToken, equal, challenge } from './crypto'
 
 export type McpUser = { id: string; name: string; email: string; role: string }
@@ -89,6 +89,8 @@ export class McpProvider implements OAuthServerProvider {
     params: AuthorizationParams,
     res: Response
   ) {
+    if (!clientRedirectAllowed(client, params.redirectUri))
+      throw new InvalidRequestError('Unregistered redirect_uri')
     this.resource(params.resource)
     const scopes = params.scopes?.length
       ? [...new Set(params.scopes)]

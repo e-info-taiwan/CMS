@@ -14,9 +14,71 @@ import ipaddr from 'ipaddr.js'
 type ClientData = OAuthClientInformationFull & {
   fetchedAt?: number
   source?: string
+  application_type?: 'native' | 'web'
 }
 const clientKey = (id: string) => `client:${hash(id)}`
 const forever = () => new Date('2100-01-01T00:00:00Z')
+
+// Only literal loopback destinations are eligible for native app callbacks.
+// Preserve the raw URI for matching; URL normalization must not broaden it.
+const loopbackAuthority =
+  /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::[0-9]+)?\//
+export function isLoopbackRedirect(value: string): boolean {
+  if (!loopbackAuthority.test(value)) return false
+  try {
+    const url = new URL(value)
+    return (
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      !value.includes('#') &&
+      url.port !== '0'
+    )
+  } catch {
+    return false
+  }
+}
+
+export function clientRedirectAllowed(
+  client: ClientData,
+  requested: string
+): boolean {
+  try {
+    const url = new URL(requested)
+    if (url.username || url.password || requested.includes('#')) return false
+  } catch {
+    return false
+  }
+  return client.redirect_uris.some((registered) => {
+    if (requested === registered) return true
+    // RFC 8252: only the port may vary. Host, path and query stay exact,
+    // and the exception is confined to explicitly allowed native CIMD clients.
+    if (
+      client.source !== 'cimd' ||
+      client.application_type !== 'native' ||
+      !isLoopbackRedirect(requested) ||
+      !isLoopbackRedirect(registered)
+    )
+      return false
+    const withoutPort = (uri: string) =>
+      uri.replace(loopbackAuthority, 'http://$1/')
+    return withoutPort(requested) === withoutPort(registered)
+  })
+}
+
+function validDocumentRedirect(
+  uri: unknown,
+  id: string,
+  native: boolean
+): boolean {
+  if (typeof uri !== 'string') return false
+  if (native && isLoopbackRedirect(uri)) return true
+  try {
+    return httpsUrl(uri).origin === new URL(id).origin
+  } catch {
+    return false
+  }
+}
 
 export async function fetchClientDocument(
   value: string
@@ -132,8 +194,7 @@ export class ClientStore {
         doc.redirect_uris.length > 20 ||
         doc.redirect_uris.some(
           (uri) =>
-            typeof uri !== 'string' ||
-            httpsUrl(uri).origin !== new URL(id).origin
+            !validDocumentRedirect(uri, id, doc.application_type === 'native')
         )
       ) {
         throw new InvalidClientMetadataError('Invalid or unsupported CIMD')
@@ -148,6 +209,7 @@ export class ClientStore {
         scope: supportedScopes(this.config).join(' '),
         fetchedAt: Date.now(),
         source: 'cimd',
+        application_type: doc.application_type === 'native' ? 'native' : 'web',
       }
       if (record) await this.store.update(clientKey(id), client)
       else {

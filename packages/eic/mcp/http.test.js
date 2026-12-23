@@ -18,6 +18,7 @@ const http = require('http')
 const { Duplex } = require('stream')
 const { registerMcpRoutes } = require('./index')
 const { McpProvider } = require('./provider')
+const { ClientStore } = require('./clients')
 const { hash, challenge, randomToken } = require('./crypto')
 const { MemoryStore, config } = require('./test-helpers')
 
@@ -354,6 +355,300 @@ test('authorization binds browser, consent CSRF, user and issuer, and gives code
     ).status
   ).toBe(400)
 })
+
+test.each([
+  ['https://chatgpt.com/oauth/codex/client.json', '127.0.0.1'],
+  ['https://chatgpt.com/oauth/codex/client.json', 'localhost'],
+  ['https://claude.ai/oauth/claude-code-client-metadata', '127.0.0.1'],
+  ['https://claude.ai/oauth/claude-code-client-metadata', 'localhost'],
+])(
+  'native CIMD %s at %s completes authorization, consent and token exchange with an ephemeral port',
+  async (id, host) => {
+    const f = setup({ cimd: [id] })
+    f.provider.clientsStore = new ClientStore(f.store, f.conf, async () => ({
+      client_id: id,
+      application_type: 'native',
+      redirect_uris: ['http://127.0.0.1/callback', 'http://localhost/callback'],
+      token_endpoint_auth_method: 'none',
+    }))
+    const verifier = randomToken()
+    const callback = `http://${host}:60512/callback`
+    const query = new URLSearchParams({
+      client_id: id,
+      response_type: 'code',
+      redirect_uri: callback,
+      resource: config.resource,
+      code_challenge: challenge(verifier),
+      code_challenge_method: 'S256',
+      scope: 'cms:read offline_access',
+      state: 'native-state',
+    })
+    const entry = await request(f.app, 'GET', '/mcp-auth/authorize?' + query)
+    expect(entry.status).toBe(302)
+    const cookie = [entry.headers['set-cookie']].flat()[0].split(';')[0]
+    const login = await request(f.app, 'GET', entry.headers.location, {
+      headers: { cookie },
+    })
+    expect(login.status).toBe(200)
+    expect(login.text).toContain('action="/mcp-auth/login"')
+    const headers = { cookie: cookie + '; cms-test-session=valid' }
+    const consent = await request(f.app, 'GET', entry.headers.location, {
+      headers,
+    })
+    expect(consent.status).toBe(200)
+    const approved = await request(f.app, 'POST', '/mcp-auth/consent', {
+      headers: {
+        ...headers,
+        origin: config.issuer,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        transaction: consent.text.match(
+          /name="transaction" value="([^"]+)"/
+        )[1],
+        csrf: consent.text.match(/name="csrf" value="([^"]+)"/)[1],
+        decision: 'allow',
+      }).toString(),
+    })
+    expect(approved.status).toBe(302)
+    const redirect = new URL(approved.headers.location)
+    expect(redirect.origin + redirect.pathname).toBe(callback)
+    expect(redirect.searchParams.get('iss')).toBe(config.issuer)
+    expect(redirect.searchParams.get('state')).toBe('native-state')
+    const params = {
+      grant_type: 'authorization_code',
+      client_id: id,
+      code: redirect.searchParams.get('code'),
+      code_verifier: verifier,
+      redirect_uri: callback,
+      resource: config.resource,
+    }
+    const exchange = (changes) =>
+      request(f.app, 'POST', '/mcp-auth/token', {
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ ...params, ...changes }).toString(),
+      })
+    // Port relaxation is only for registration: the issued code binds the exact callback.
+    expect(
+      (await exchange({ redirect_uri: `http://${host}:60513/callback` })).json
+        .error
+    ).toBe('invalid_grant')
+    expect((await exchange({ code_verifier: randomToken() })).status).toBe(400)
+    const token = await exchange({})
+    expect(token.status).toBe(200)
+    expect(token.json.refresh_token).toBeTruthy()
+    const listed = await request(f.app, 'POST', '/mcp', {
+      headers: {
+        authorization: `Bearer ${token.json.access_token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-11-25',
+      },
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    })
+    expect(listed.status).toBe(200)
+    expect(listed.json.result.tools.length).toBeGreaterThan(0)
+    query.set('response_type', 'token')
+    const rejected = await request(f.app, 'GET', '/mcp-auth/authorize?' + query)
+    expect(new URL(rejected.headers.location).searchParams.get('iss')).toBe(
+      config.issuer
+    )
+  }
+)
+
+test.each(['CIMD', 'DCR'])(
+  'Claude hosted %s completes discovery, consent, refresh and tool calls',
+  async (mode) => {
+    const metadataId = 'https://claude.ai/oauth/mcp-oauth-client-metadata'
+    const callback = 'https://claude.ai/api/mcp/auth_callback'
+    const f = setup(
+      { cimd: [metadataId], writeEnabled: true, aiEnabled: true },
+      jest.fn()
+    )
+    // Shape verified against Anthropic's published metadata on 2026-12-23.
+    f.provider.clientsStore = new ClientStore(f.store, f.conf, async () => ({
+      client_id: metadataId,
+      client_name: 'Claude',
+      client_uri: 'https://claude.ai',
+      redirect_uris: [callback],
+      token_endpoint_auth_method: 'none',
+      grant_types: [
+        'authorization_code',
+        'refresh_token',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      ],
+      response_types: ['code'],
+    }))
+    const unauthenticated = await request(f.app, 'POST', '/mcp', {
+      headers: { 'content-type': 'application/json' },
+      body: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+    })
+    expect(unauthenticated.status).toBe(401)
+    const challengeHeader = unauthenticated.headers['www-authenticate']
+    const resourceUrl = new URL(
+      challengeHeader.match(/resource_metadata="([^"]+)"/)[1]
+    )
+    const resource = await request(f.app, 'GET', resourceUrl.pathname)
+    expect(resource.json.resource).toBe(config.resource)
+    expect(resource.json.authorization_servers).toEqual([config.issuer])
+    const discovery = await request(
+      f.app,
+      'GET',
+      '/.well-known/oauth-authorization-server'
+    )
+    expect(discovery.json.client_id_metadata_document_supported).toBe(true)
+    expect(discovery.json.token_endpoint_auth_methods_supported).toContain(
+      'none'
+    )
+    expect(discovery.json.code_challenge_methods_supported).toContain('S256')
+    expect(discovery.json.scopes_supported).toContain('offline_access')
+    // Claude appends offline_access to the resource scopes when the AS advertises it.
+    const scopes =
+      challengeHeader.match(/scope="([^"]+)"/)[1] + ' offline_access'
+    let clientId = metadataId
+    if (mode === 'DCR') {
+      const registered = await request(
+        f.app,
+        'POST',
+        new URL(discovery.json.registration_endpoint).pathname,
+        {
+          headers: { 'content-type': 'application/json' },
+          body: {
+            client_name: 'Claude',
+            redirect_uris: [callback],
+            token_endpoint_auth_method: 'none',
+            grant_types: ['authorization_code', 'refresh_token'],
+            response_types: ['code'],
+            scope: scopes,
+          },
+        }
+      )
+      expect(registered.status).toBe(201)
+      expect(registered.json.client_secret).toBeUndefined()
+      clientId = registered.json.client_id
+    }
+    expect(
+      (await f.provider.clientsStore.getClient(clientId)).grant_types
+    ).toEqual(['authorization_code', 'refresh_token'])
+    const verifier = randomToken()
+    const entry = await request(
+      f.app,
+      'GET',
+      '/mcp-auth/authorize?' +
+        new URLSearchParams({
+          client_id: clientId,
+          response_type: 'code',
+          redirect_uri: callback,
+          resource: config.resource,
+          code_challenge: challenge(verifier),
+          code_challenge_method: 'S256',
+          scope: scopes,
+          state: 'claude-state',
+        }),
+      { headers: { origin: 'https://claude.ai' } }
+    )
+    expect(entry.status).toBe(302)
+    const cookie =
+      [entry.headers['set-cookie']].flat()[0].split(';')[0] +
+      '; cms-test-session=valid'
+    const consent = await request(f.app, 'GET', entry.headers.location, {
+      headers: { cookie },
+    })
+    expect(consent.status).toBe(200)
+    expect(consent.headers['referrer-policy']).toBe('same-origin')
+    const approved = await request(f.app, 'POST', '/mcp-auth/consent', {
+      headers: {
+        cookie,
+        origin: config.issuer,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        transaction: consent.text.match(
+          /name="transaction" value="([^"]+)"/
+        )[1],
+        csrf: consent.text.match(/name="csrf" value="([^"]+)"/)[1],
+        decision: 'allow',
+      }).toString(),
+    })
+    expect(approved.status).toBe(302)
+    const redirect = new URL(approved.headers.location)
+    expect(redirect.origin + redirect.pathname).toBe(callback)
+    expect(redirect.searchParams.get('state')).toBe('claude-state')
+    expect(redirect.searchParams.get('iss')).toBe(config.issuer)
+    const tokenRequest = (params) =>
+      request(f.app, 'POST', '/mcp-auth/token', {
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          ...params,
+        }).toString(),
+      })
+    const token = await tokenRequest({
+      grant_type: 'authorization_code',
+      code: redirect.searchParams.get('code'),
+      code_verifier: verifier,
+      redirect_uri: callback,
+      resource: config.resource,
+    })
+    expect(token.status).toBe(200)
+    expect(token.json.expires_in).toBe(900)
+    const rpc = (access, method, params) =>
+      request(f.app, 'POST', '/mcp', {
+        headers: {
+          authorization: `Bearer ${access}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2025-11-25',
+        },
+        body: { jsonrpc: '2.0', id: 1, method, params },
+      })
+    const initialized = await rpc(token.json.access_token, 'initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'claude-test', version: '1' },
+    })
+    expect(initialized.json.result.capabilities.tools).toBeDefined()
+    const listed = await rpc(token.json.access_token, 'tools/list')
+    const names = listed.json.result.tools.map((tool) => tool.name)
+    expect(names).toContain('get_current_user')
+    expect(names).toContain('upload_photo')
+    expect(names).toContain('update_post')
+    expect(names).toContain('publish_post')
+    const called = await rpc(token.json.access_token, 'tools/call', {
+      name: 'get_current_user',
+      arguments: {},
+    })
+    expect(called.json.result.structuredContent.id).toBe('1')
+    const refreshed = await tokenRequest({
+      grant_type: 'refresh_token',
+      refresh_token: token.json.refresh_token,
+    })
+    expect(refreshed.status).toBe(200)
+    expect(refreshed.json.refresh_token).not.toBe(token.json.refresh_token)
+    expect((await rpc(refreshed.json.access_token, 'tools/list')).status).toBe(
+      200
+    )
+    const revoked = await request(f.app, 'POST', '/mcp-auth/revoke', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        token: refreshed.json.refresh_token,
+      }).toString(),
+    })
+    expect(revoked.status).toBe(200)
+    expect((await rpc(refreshed.json.access_token, 'tools/list')).status).toBe(
+      401
+    )
+    expect(
+      (
+        await tokenRequest({
+          grant_type: 'refresh_token',
+          refresh_token: refreshed.json.refresh_token,
+        })
+      ).json.error
+    ).toBe('invalid_grant')
+  }
+)
 
 test('invalid authorize response includes iss only after redirect validation; disabled routes remain absent', async () => {
   const f = setup()

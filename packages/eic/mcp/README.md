@@ -17,7 +17,7 @@
 
 Google client ID 和 MCP client ID 是不同的。兩平台共用同一套 OAuth server；相容層處理登錄、token endpoint client authentication 及 challenge，不複製 Google 登入。
 
-ChatGPT 與 Claude 皆使用連線前授權：未驗證請求回 **HTTP 401 + `WWW-Authenticate`**。Tool descriptors 同時提供 `securitySchemes`／`_meta.securitySchemes`。此版不提供匿名 tools 或 tool-level lazy linking；不以 HTTP 200 的 tool error 取代 OAuth challenge。`private_key_jwt`、原生 loopback callback 和任意公開 DCR 不在第一版範圍。
+ChatGPT 與 Claude 皆使用連線前授權：未驗證請求回 **HTTP 401 + `WWW-Authenticate`**。Tool descriptors 同時提供 `securitySchemes`／`_meta.securitySchemes`。此版不提供匿名 tools 或 tool-level lazy linking；不以 HTTP 200 的 tool error 取代 OAuth challenge。`private_key_jwt` 和任意公開 DCR 不在目前範圍；已核准的 native CIMD client 支援限定 loopback callback。
 
 | Tool | 範圍 |
 | --- | --- |
@@ -57,7 +57,7 @@ dev endpoint 為 `https://cms-dev.e-info.org.tw/mcp`。具備 GCP 權限的管�
 `bash scripts/enable-mcp-dev.sh`：建立獨立的 Secret Manager transaction key、僅授予
 現有 dev service account 該密鑰的讀取權，並啟用 MCP／寫入／AI。
 腳本不輪替既有密鑰、不修改 prod；Google OAuth 與 SESSION_SECRET 沿用 dev 設定。
-ChatGPT 使用 `https://chatgpt.com/oauth/client.json` CIMD；Claude 可選 DCR。
+ChatGPT、Codex、Claude hosted connector 與 Claude Code 的 CIMD IDs 見下表；Claude hosted connector 也可選 DCR。
 DCR 僅允許兩平台的精確 callback，不使用 wildcard。
 若平台管理頁提供其他 callback／CIMD URL，必須先審查並明確加入 allowlist。
 
@@ -97,7 +97,38 @@ MCP_DCR_ENABLED=false
 
 ### CIMD
 
-設定 `MCP_CIMD_ALLOWED_CLIENTS` 為兩平台管理頁／官方文件提供的 **完整 metadata URL**，逗號分隔；不支援 wildcard。每個允許 URL 的 client 文件須有一致的 `client_id`、HTTPS redirect URIs（限該 metadata origin）及 `none` 能力。支援 plural `token_endpoint_auth_methods_supported` 宣告，仍只選用 `none` + PKCE。
+設定 `MCP_CIMD_ALLOWED_CLIENTS` 為兩平台管理頁／官方文件提供的 **完整 metadata URL**，逗號分隔；不支援 wildcard。每個允許 URL 的 client 文件須有一致的 `client_id`、已登錄的 redirect URIs 及 `none` 能力。Web client 的 callback 限該 metadata origin 的 HTTPS URL；明確宣告 `application_type: native` 的已核准 CIMD client，另可使用文件列出的 HTTP loopback callback（僅 `127.0.0.1`、`localhost`、`[::1]`）。支援 plural `token_endpoint_auth_methods_supported` 宣告，仍只選用 `none` + PKCE。
+
+Codex 桌面版使用獨立的 [官方 client metadata](https://chatgpt.com/oauth/codex/client.json)，不是 ChatGPT 網頁版的 client ID。Dev 同時支援 ChatGPT、Codex、Claude hosted connector 與 Claude Code 時，保留既有項目並加入：
+
+```dotenv
+MCP_CIMD_ALLOWED_CLIENTS=https://chatgpt.com/oauth/client.json,https://chatgpt.com/oauth/codex/client.json,https://claude.ai/oauth/mcp-oauth-client-metadata,https://claude.ai/oauth/claude-code-client-metadata
+```
+
+2026-12-23 已核對官方文件及實際公開 metadata：
+
+| Client | 完整 CIMD client ID | Callback |
+| --- | --- | --- |
+| ChatGPT web | `https://chatgpt.com/oauth/client.json` | 以該官方文件列出的 HTTPS callback 為準 |
+| Codex | `https://chatgpt.com/oauth/codex/client.json` | `http://127.0.0.1:<動態埠>/callback`、`http://localhost:<動態埠>/callback` |
+| Claude web／Desktop／Cowork remote connector | `https://claude.ai/oauth/mcp-oauth-client-metadata` | `https://claude.ai/api/mcp/auth_callback` |
+| Claude Code | `https://claude.ai/oauth/claude-code-client-metadata` | `http://127.0.0.1:<動態埠>/callback`、`http://localhost:<動態埠>/callback` |
+
+Claude 設定：新增 custom remote connector，URL 填 `https://cms-dev.e-info.org.tw/mcp`，選 OAuth、連線時登入，client 選 CIMD（新版部署且 allowlist 已更新後）或 Automatic registration / DCR（dev 已啟用且 callback 已登錄）。不需填 Google client ID／secret。Claude 的 hosted connector 由 Anthropic 伺服器連線，與 Claude Code 的本機 callback 是不同流程。
+
+Claude 官方 [authentication guide](https://claude.com/docs/connectors/building/authentication) 說明 CIMD 預設選擇、PKCE、scopes、token refresh 與 callback；[custom connector 設定](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) 說明使用者操作。本服務同時 advertise CIMD 與 `none`，不能假設漏加 Claude CIMD allowlist 時一定會自動回退 DCR。Claude metadata 包含的額外 JWT bearer grant 不會被此服務採用；仍只允許 authorization_code／refresh_token + PKCE。
+
+回歸測試以實際官方 metadata 結構驗證 Claude CIMD 與 DCR 的 discovery → consent → code exchange → MCP initialize／tools/list／get_current_user → refresh rotation → revoke，以及 Claude Code 兩種 loopback host。Google／CMS session 與資料庫使用 fixture；**這是協定整合測試，不代表已在使用者 Claude 帳號完成連線驗收**。部署後仍需實際從 Claude 授權並呼叫唯讀 tool；照片附件傳輸另依下方上傳限制驗收。
+
+Native loopback 授權依 RFC 8252 允許 OS 分配的動態埠，但 scheme、host、path、query 必須相同，不接受 credentials 或 fragment；localhost 與 127.0.0.1 不互相替代。授權交易與 authorization code 保存實際完整 callback，token exchange 仍須完全相符（包含埠），並驗證 PKCE。此例外不適用於 DCR、provided client 或 metadata 抓取目的地。
+
+若出現 `invalid_client / Invalid client_id`，先核對授權請求的 client_id 是否在此 allowlist；僅加入 Codex URL 而未部署 native callback 支援仍無法完成連線。現有 Cloud Build 只更新 image，不會自動套用此環境變數；新版 image 與 Cloud Run 的 allowlist 都更新後，從 client 重新發起授權。既有 dev 若只有上述 ChatGPT 網頁版項目，可在新版部署後只更新這一個變數：
+
+```sh
+gcloud run services update eic-info-cms-dev \
+  --project=mimetic-sweep-456508-k4 --region=asia-east1 \
+  --update-env-vars='^|^MCP_CIMD_ALLOWED_CLIENTS=https://chatgpt.com/oauth/client.json,https://chatgpt.com/oauth/codex/client.json,https://claude.ai/oauth/mcp-oauth-client-metadata,https://claude.ai/oauth/claude-code-client-metadata'
+```
 
 Resolver 不跟隨 redirect，拒絕非公開 DNS 位址，將已驗證 IP 固定於連線；DNS 最多 2 秒、HTTPS 最多 3 秒、JSON 最多 64 KiB，成功文件於 DB 快取 5 分鐘。若平台未來使用跨 origin callback，需明確審查並擴充政策，不能直接放寬 SSRF/redirect 檢查。
 

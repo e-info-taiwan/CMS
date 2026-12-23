@@ -92,7 +92,7 @@ Google 與 MCP 是兩段不同的 OAuth 流程，state、PKCE verifier、code �
 #### Callback、metadata 與 client 生命週期
 
 - ChatGPT 的固定 callback 候選為 `https://chatgpt.com/connector_platform_oauth_redirect`，另有 `https://chatgpt.com/connector/oauth/{callback_id}`；`{callback_id}` 是說明用佔位符，不得原樣加入設定或變成寬鬆 wildcard。以該連線管理頁及已驗證 CIMD 為準。[4]
-- Claude hosted client 僅登錄上表的官方 callback；不要為了「可能相容」自行加入未確認網域、路徑或 localhost。Claude Code 若後續加入，另建立 native-client policy。
+- Claude hosted client 僅登錄上表的官方 callback；不要為了「可能相容」自行加入未確認網域、路徑或 localhost。2026-12-23 補上 Codex／Claude Code 的 native-client policy：僅接受明確核准 CIMD、`application_type: native`、文件列出的 loopback callback，只有埠可變動。實際 client IDs 與部署設定見 `packages/eic/mcp/README.md`，不擴充 DCR 的 HTTP callback。
 - 原有 Google callback 維持 `/api/auth/google/callback`；以上 ChatGPT／Claude callbacks 登錄在我們的 MCP 授權層，不登錄成 Google OAuth 的 callback。
 - `authorization_servers` 第一版只提供同一個正確 issuer；resource 固定為使用者設定的完整 `/mcp` URL，不容許任意 path、尾斜線或環境別名造成不一致。
 - CIMD 若含新版 auth-methods 陣列與舊版單值，依鎖定版本的規範、server 支援集合及本地 client policy 判斷；不只讀單值就誤拒 public-client 路徑。CIMD 檢查失敗不得默默跳過驗證，改走 DCR 須由 client 明確重新發起。

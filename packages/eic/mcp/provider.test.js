@@ -2,7 +2,7 @@
 /* eslint-env jest, node */
 const { McpProvider } = require('./provider')
 const { hash, challenge, randomToken } = require('./crypto')
-const { ClientStore } = require('./clients')
+const { ClientStore, clientRedirectAllowed } = require('./clients')
 const { readMcpConfig } = require('./config')
 const { MemoryStore, config } = require('./test-helpers')
 
@@ -162,6 +162,85 @@ test('CIMD uses allowlist, validates identity and redirects, and accepts plural 
     redirect_uris: ['https://evil.example/callback'],
   }))
   await expect(bad.getClient(config.cimd[0])).rejects.toThrow()
+})
+
+test('native CIMD accepts only declared loopback callbacks and varies only their port', async () => {
+  const id = 'https://chatgpt.com/oauth/codex/client.json'
+  const document = {
+    client_id: id,
+    application_type: 'native',
+    redirect_uris: ['http://127.0.0.1/callback'],
+    token_endpoint_auth_method: 'none',
+  }
+  const fetch = jest.fn(async () => document)
+  expect(
+    await new ClientStore(new MemoryStore(), config, fetch).getClient(id)
+  ).toBeUndefined()
+  expect(fetch).not.toHaveBeenCalled()
+  const conf = { ...config, cimd: [id] }
+  const client = await new ClientStore(
+    new MemoryStore(),
+    conf,
+    fetch
+  ).getClient(id)
+  expect(clientRedirectAllowed(client, 'http://127.0.0.1:60512/callback')).toBe(
+    true
+  )
+  for (const uri of [
+    'http://localhost:60512/callback',
+    'http://127.0.0.2:60512/callback',
+    'http://127.0.0.1.evil.example:60512/callback',
+    'http://127.0.0.1:60512/other',
+    'http://127.0.0.1:60512/callback?extra=1',
+    'http://127.0.0.1:60512/callback#fragment',
+    'http://user@127.0.0.1:60512/callback',
+    'https://127.0.0.1:60512/callback',
+    'http://2130706433:60512/callback',
+  ])
+    expect(clientRedirectAllowed(client, uri)).toBe(false)
+  expect(
+    clientRedirectAllowed(
+      { ...client, application_type: 'web' },
+      'http://127.0.0.1:60512/callback'
+    )
+  ).toBe(false)
+  expect(
+    clientRedirectAllowed(
+      { ...client, source: 'dcr' },
+      'http://127.0.0.1:60512/callback'
+    )
+  ).toBe(false)
+  for (const uri of ['http://localhost/callback', 'http://[::1]/callback']) {
+    const native = await new ClientStore(new MemoryStore(), conf, async () => ({
+      ...document,
+      redirect_uris: [uri],
+    })).getClient(id)
+    expect(
+      clientRedirectAllowed(native, uri.replace('/callback', ':60512/callback'))
+    ).toBe(true)
+  }
+  for (const changes of [
+    { application_type: 'web' },
+    { application_type: undefined },
+    ...[
+      'http://192.168.1.1/callback',
+      'http://example.com/callback',
+      'http://127.0.0.2/callback',
+      'http://user@localhost/callback',
+      'http://localhost/callback#fragment',
+      'https://evil.example/callback',
+      'http://2130706433/callback',
+      'http://localhost:0/callback',
+    ].map((uri) => ({ redirect_uris: [uri] })),
+  ]) {
+    const invalid = new ClientStore(new MemoryStore(), conf, async () => ({
+      ...document,
+      ...changes,
+    }))
+    await expect(invalid.getClient(id)).rejects.toThrow(
+      'Invalid or unsupported CIMD'
+    )
+  }
 })
 
 test('DCR cannot grant roles, arbitrary redirects, secrets or write scopes', async () => {

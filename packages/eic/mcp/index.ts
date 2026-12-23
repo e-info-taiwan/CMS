@@ -12,6 +12,7 @@ import {
 } from '@modelcontextprotocol/sdk/server/auth/errors.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { readMcpConfig, McpConfig, supportedScopes } from './config'
+import { clientRedirectAllowed, isLoopbackRedirect } from './clients'
 import { hash, equal, sign, randomToken, escapeHtml as esc } from './crypto'
 import { PostgresStore, Store } from './store'
 import {
@@ -300,7 +301,7 @@ export function registerMcpRoutes(
       res.redirect = ((statusOrUrl: number | string, target?: string) => {
         let url =
           typeof statusOrUrl === 'string' ? statusOrUrl : (target as string)
-        if (url.startsWith('https://')) {
+        if (url.startsWith('https://') || isLoopbackRedirect(url)) {
           const parsed = new URL(url)
           parsed.searchParams.set('iss', config.issuer)
           // Preserve valid state even when the SDK rejects another authorize field.
@@ -391,7 +392,7 @@ export function registerMcpRoutes(
         'Login request expired; reconnect your MCP client'
       )
     const client = await provider.clientsStore.getClient(row.payload.clientId)
-    if (!client || !client.redirect_uris.includes(row.payload.redirectUri))
+    if (!client || !clientRedirectAllowed(client, row.payload.redirectUri))
       throw new InvalidClientError('Client no longer available')
     return { key, row, client }
   }
