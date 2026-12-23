@@ -21,6 +21,7 @@ const { McpProvider } = require('./provider')
 const { ClientStore } = require('./clients')
 const { hash, challenge, randomToken } = require('./crypto')
 const { MemoryStore, config } = require('./test-helpers')
+const { browserHandoff } = require('./browser-handoff')
 
 // Exercise real Express/SDK middleware without opening a listening socket.
 function request(app, method, url, { body, headers = {} } = {}) {
@@ -80,6 +81,26 @@ function request(app, method, url, { body, headers = {} } = {}) {
     req.push(raw)
     req.push(null)
   })
+}
+// Read the browser handoff as a browser would (HTML attributes are escaped).
+function handoffTarget(response) {
+  expect(response.status).toBe(200)
+  expect(response.headers.location).toBeUndefined()
+  expect(response.headers['cache-control']).toBe('no-store')
+  expect(response.headers['referrer-policy']).toBe('no-referrer')
+  expect(response.headers['content-security-policy']).toContain(
+    "form-action 'none'"
+  )
+  const target = response.text.match(/<a href="([^"]+)" rel="noreferrer">/)[1]
+  expect(response.text).toContain(
+    `http-equiv="refresh" content="0;url=${target}"`
+  )
+  return target
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
 }
 function setup(override = {}, draftRunner) {
   const app = express(),
@@ -340,9 +361,7 @@ test('authorization binds browser, consent CSRF, user and issuer, and gives code
     headers: goodHeaders,
     body,
   })
-  expect(good.status).toBe(302)
-  expect(good.headers['referrer-policy']).toBe('no-referrer')
-  const redirect = new URL(good.headers.location)
+  const redirect = new URL(handoffTarget(good))
   expect(redirect.searchParams.get('iss')).toBe(config.issuer)
   expect(redirect.searchParams.get('state')).toBe('original-state')
   expect(redirect.searchParams.get('code')).toBeTruthy()
@@ -354,6 +373,66 @@ test('authorization binds browser, consent CSRF, user and issuer, and gives code
       })
     ).status
   ).toBe(400)
+})
+
+test.each([false, true])(
+  'cancelling authorization hands off access_denied without issuing a code (signed in: %s)',
+  async (signedIn) => {
+    const f = setup()
+    const query = new URLSearchParams({
+      client_id: 'test-client',
+      response_type: 'code',
+      redirect_uri: config.redirects[1],
+      resource: config.resource,
+      code_challenge: challenge(randomToken()),
+      code_challenge_method: 'S256',
+      state: 'state with & < > " quotes',
+    })
+    const entry = await request(f.app, 'GET', '/mcp-auth/authorize?' + query)
+    const cookie =
+      [entry.headers['set-cookie']].flat()[0].split(';')[0] +
+      (signedIn ? '; cms-test-session=valid' : '')
+    const form = await request(f.app, 'GET', entry.headers.location, {
+      headers: { cookie },
+    })
+    const route = signedIn ? '/mcp-auth/consent' : '/mcp-auth/login'
+    const body = new URLSearchParams({
+      transaction: form.text.match(/name="transaction" value="([^"]+)"/)[1],
+      csrf: form.text.match(/name="csrf" value="([^"]+)"/)[1],
+      decision: 'deny',
+    }).toString()
+    const options = {
+      headers: {
+        cookie,
+        origin: config.issuer,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body,
+    }
+    const result = await request(f.app, 'POST', route, options)
+    const callback = new URL(handoffTarget(result))
+    expect(callback.origin + callback.pathname).toBe(config.redirects[1])
+    expect(callback.searchParams.get('error')).toBe('access_denied')
+    expect(callback.searchParams.get('code')).toBeNull()
+    expect(callback.searchParams.get('state')).toBe(query.get('state'))
+    expect(callback.searchParams.get('iss')).toBe(config.issuer)
+    expect((await request(f.app, 'POST', route, options)).status).toBe(400)
+  }
+)
+
+test('browser handoff escapes target attributes and preserves URL delimiters', async () => {
+  const app = express()
+  const target =
+    'https://client.example/callback?code=test&state="<tag>\'quoted'
+  app.get('/handoff', (_req, res) => browserHandoff(res, target))
+  const response = await request(app, 'GET', '/handoff')
+  expect(handoffTarget(response)).toBe(target)
+  expect(response.text).not.toContain('<tag>')
+  expect(response.text).not.toContain('<script')
+  expect(response.headers['x-frame-options']).toBe('DENY')
+  expect(response.headers['content-security-policy']).toContain(
+    "default-src 'none'"
+  )
 })
 
 test.each([
@@ -410,8 +489,7 @@ test.each([
         decision: 'allow',
       }).toString(),
     })
-    expect(approved.status).toBe(302)
-    const redirect = new URL(approved.headers.location)
+    const redirect = new URL(handoffTarget(approved))
     expect(redirect.origin + redirect.pathname).toBe(callback)
     expect(redirect.searchParams.get('iss')).toBe(config.issuer)
     expect(redirect.searchParams.get('state')).toBe('native-state')
@@ -570,8 +648,7 @@ test.each(['CIMD', 'DCR'])(
         decision: 'allow',
       }).toString(),
     })
-    expect(approved.status).toBe(302)
-    const redirect = new URL(approved.headers.location)
+    const redirect = new URL(handoffTarget(approved))
     expect(redirect.origin + redirect.pathname).toBe(callback)
     expect(redirect.searchParams.get('state')).toBe('claude-state')
     expect(redirect.searchParams.get('iss')).toBe(config.issuer)
@@ -774,8 +851,7 @@ test.each([
       headers: sameOriginHeaders,
       body,
     })
-    expect(allowed.status).toBe(302)
-    const redirect = new URL(allowed.headers.location)
+    const redirect = new URL(handoffTarget(allowed))
     expect(redirect.origin + redirect.pathname).toBe(config.redirects[1])
     expect(redirect.searchParams.get('code')).toBeTruthy()
     expect(redirect.searchParams.get('state')).toBe('cross-site-test')
@@ -900,9 +976,7 @@ test('login and connection management forms preserve same-origin Origin; null Or
     },
     body,
   })
-  expect(next.status).toBe(302)
-  expect(next.headers.location).toMatch(/^\/api\/auth\/google\/start\?from=/)
-  expect(next.headers['referrer-policy']).toBe('no-referrer')
+  expect(handoffTarget(next)).toMatch(/^\/api\/auth\/google\/start\?from=/)
   const management = await request(f.app, 'GET', '/mcp-connections', {
     headers: { cookie: 'cms-test-session=valid' },
   })

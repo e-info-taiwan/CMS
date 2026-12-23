@@ -157,6 +157,10 @@ OAuth 瀏覽器導向不需要加入這份 CORS allowlist：`/mcp-auth/authorize
 
 登入、同意與連線管理的 HTML 頁面使用 `Referrer-Policy: same-origin`，讓瀏覽器同源表單 POST 保留 Origin；若使用 `no-referrer`，瀏覽器會送出 `Origin: null`，導致按下「允許連線」時被拒絕。API 與重新導向回應仍使用 `no-referrer`。部署此修正後，請從 MCP client 重新發起授權以載入新的頁面，不要沿用部署前已開啟的同意頁。
 
+若第一次按「允許連線」留在原頁，第二次顯示 `Login request expired; reconnect your MCP client`，可能是舊版的 `form-action 'self'` 擋住表單 POST 後的跨站 302：第一次 POST 已消耗 transaction，但瀏覽器未到達 callback。授權表單仍保持同源限制；登入、允許及取消的 POST 現改回 HTTP 200 交接頁，再以 meta refresh 發起新的頁面導向，並提供「繼續連線」備援連結。交接頁只使用伺服器建立的登入 URL 或已驗證的 client callback，採 `no-store`、`no-referrer`、禁止 script／form／iframe，保留原 code、state、iss 與一次性兌換規則。這也涵蓋 Google 登入後續跨站跳轉及 native loopback callback，不需放寬 CSP、CORS 或增加環境變數。部署新版後須從 client 重新驗證，已消耗的舊 transaction 不能重用。
+
+2026-12-23 本機 Chrome 回歸：舊 302 流程重現「第一次無反應、第二次過期」；新交接頁第一次即到達跨 origin 回呼，另驗證同源登入入口再跨 origin 跳轉，兩者皆為 GET 且不帶 Referer。這是隔離的瀏覽器 fixture，未代表線上 ChatGPT／Claude 帳號已完成驗收。
+
 ## AI 與草稿操作
 
 `MCP_AI_TOOLS_ENABLED`／`MCP_WRITE_ENABLED` 預設為 false，設定為 true 才 advertise 對應 scopes；既有只含 `cms:read` 的 grant 不會自動升權，必須重新連線並在同意頁授權。首次 401 challenge 及未傳 scope 的授權請求會列出目前啟用的功能 scopes。Tools/list 依 grant、role 及功能開關過濾，直接呼叫也重做檢查。

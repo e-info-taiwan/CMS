@@ -25,6 +25,7 @@ import {
 } from './provider'
 import { createMcpServer } from './tools'
 import type { DraftRunner } from './drafts'
+import { browserHandoff } from './browser-handoff'
 
 type Handler = (
   req: express.Request,
@@ -469,7 +470,7 @@ export function registerMcpRoutes(
       ...(transaction.state !== undefined ? { state: transaction.state } : {}),
     }))
       url.searchParams.set(key, value)
-    res.redirect(url.href)
+    browserHandoff(res, url.href)
   }
   router.post(
     '/mcp-auth/login',
@@ -485,7 +486,10 @@ export function registerMcpRoutes(
       if (req.body.decision !== 'allow')
         throw new InvalidRequestError('Invalid decision')
       const from = `/mcp-auth/continue?transaction=${encodeURIComponent(id)}`
-      res.redirect(`/api/auth/google/start?from=${encodeURIComponent(from)}`)
+      browserHandoff(
+        res,
+        `/api/auth/google/start?from=${encodeURIComponent(from)}`
+      )
     })
   )
   router.post(
