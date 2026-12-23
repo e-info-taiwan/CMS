@@ -383,6 +383,155 @@ test('invalid authorize response includes iss only after redirect validation; di
   ).toBe(404)
 })
 
+test.each([
+  ['GET', 'https://chatgpt.com'],
+  ['GET', 'https://claude.ai'],
+  ['GET', 'null'],
+  ['POST', 'https://chatgpt.com'],
+  ['POST', 'null'],
+])(
+  'OAuth %s browser entry accepts %s without allowing CORS or bypassing consent',
+  async (method, origin) => {
+    const f = setup()
+    const query = new URLSearchParams({
+      client_id: 'test-client',
+      response_type: 'code',
+      redirect_uri: config.redirects[1],
+      resource: config.resource,
+      code_challenge: challenge(randomToken()),
+      code_challenge_method: 'S256',
+      scope: 'cms:read',
+      state: 'cross-site-test',
+    }).toString()
+    const authorization = await request(
+      f.app,
+      method,
+      '/mcp-auth/authorize' + (method === 'GET' ? '?' + query : ''),
+      {
+        headers: {
+          origin,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        ...(method === 'POST' ? { body: query } : {}),
+      }
+    )
+    expect(authorization.status).toBe(302)
+    expect(authorization.headers['access-control-allow-origin']).toBeUndefined()
+    const cookie = [authorization.headers['set-cookie']].flat()[0].split(';')[0]
+    const headers = {
+      cookie: cookie + '; cms-test-session=valid',
+      origin: 'null',
+    }
+    const consent = await request(
+      f.app,
+      'GET',
+      authorization.headers.location,
+      { headers }
+    )
+    expect(consent.status).toBe(200)
+    expect(consent.headers['access-control-allow-origin']).toBeUndefined()
+    expect(consent.headers['content-security-policy']).toContain(
+      "frame-ancestors 'none'"
+    )
+    const transaction = consent.text.match(
+      /name="transaction" value="([^"]+)"/
+    )[1]
+    const csrf = consent.text.match(/name="csrf" value="([^"]+)"/)[1]
+    const body = new URLSearchParams({
+      transaction,
+      csrf,
+      decision: 'allow',
+    }).toString()
+    for (const path of [
+      '/mcp-auth/login',
+      '/mcp-auth/consent',
+      '/mcp-connections',
+    ]) {
+      const denied = await request(f.app, 'POST', path, {
+        headers: {
+          ...headers,
+          origin,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body,
+      })
+      expect(denied.status).toBe(403)
+      expect(denied.json.error).toBe('invalid_origin')
+    }
+    const sameOriginHeaders = {
+      ...headers,
+      origin: config.issuer,
+      'content-type': 'application/x-www-form-urlencoded',
+    }
+    const badCsrf = await request(f.app, 'POST', '/mcp-auth/consent', {
+      headers: sameOriginHeaders,
+      body: new URLSearchParams({
+        transaction,
+        csrf: 'wrong',
+        decision: 'allow',
+      }).toString(),
+    })
+    expect(badCsrf.status).toBe(400)
+    const allowed = await request(f.app, 'POST', '/mcp-auth/consent', {
+      headers: sameOriginHeaders,
+      body,
+    })
+    expect(allowed.status).toBe(302)
+    const redirect = new URL(allowed.headers.location)
+    expect(redirect.origin + redirect.pathname).toBe(config.redirects[1])
+    expect(redirect.searchParams.get('code')).toBeTruthy()
+    expect(redirect.searchParams.get('state')).toBe('cross-site-test')
+  }
+)
+
+test('cross-origin OAuth entries still reject invalid clients, redirects and flow cookies', async () => {
+  const f = setup()
+  const params = new URLSearchParams({
+    client_id: 'unknown-client',
+    response_type: 'code',
+    redirect_uri: 'https://evil.example/callback',
+    resource: config.resource,
+    code_challenge: challenge(randomToken()),
+    code_challenge_method: 'S256',
+  })
+  for (const client of ['unknown-client', 'test-client']) {
+    params.set('client_id', client)
+    const result = await request(
+      f.app,
+      'GET',
+      '/mcp-auth/authorize?' + params,
+      { headers: { origin: 'null' } }
+    )
+    expect(result.status).toBe(400)
+    expect(result.headers.location).toBeUndefined()
+    expect(result.headers['access-control-allow-origin']).toBeUndefined()
+  }
+  const missingCookie = await request(
+    f.app,
+    'GET',
+    '/mcp-auth/continue?transaction=not-a-flow',
+    { headers: { origin: 'null' } }
+  )
+  expect(missingCookie.status).toBe(400)
+  for (const path of [
+    '/mcp',
+    '/mcp-auth/token',
+    '/mcp-auth/register',
+    '/mcp-auth/revoke',
+    '/mcp-auth/authorize/nested',
+  ]) {
+    const denied = await request(f.app, 'POST', path, {
+      headers: { origin: 'null' },
+    })
+    expect(denied.status).toBe(403)
+    expect(denied.json.error).toBe('invalid_origin')
+  }
+  const preflight = await request(f.app, 'OPTIONS', '/mcp-auth/authorize', {
+    headers: { origin: 'https://chatgpt.com' },
+  })
+  expect(preflight.status).toBe(403)
+})
+
 test('canonical host, origin and request size are enforced before executing MCP tools', async () => {
   const f = setup()
   expect(

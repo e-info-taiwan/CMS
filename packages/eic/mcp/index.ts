@@ -201,15 +201,24 @@ export function registerMcpRoutes(
       return
     }
     const origin = req.get('origin')
-    if (
-      origin &&
-      origin !== config.issuer &&
-      !config.origins.includes(origin)
-    ) {
+    const trustedOrigin =
+      !!origin && (origin === config.issuer || config.origins.includes(origin))
+    // OAuth starts with cross-site browser navigation, including form POSTs.
+    // Redirect chains may carry Origin: null. These two browser entry points
+    // must reach client/redirect/PKCE and flow-cookie validation, without
+    // granting cross-origin JavaScript access to their responses.
+    const path = req.path.replace(/\/$/, '')
+    const browserEntry =
+      (path === '/mcp-auth/authorize' &&
+        (req.method === 'GET' ||
+          (req.method === 'POST' &&
+            req.is('application/x-www-form-urlencoded')))) ||
+      (path === '/mcp-auth/continue' && req.method === 'GET')
+    if (origin && !trustedOrigin && !browserEntry) {
       res.status(403).json({ error: 'invalid_origin' })
       return
     }
-    if (origin) {
+    if (trustedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', origin)
       res.setHeader('Vary', 'Origin')
       res.setHeader(
