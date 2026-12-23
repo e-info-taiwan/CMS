@@ -1,6 +1,6 @@
 # EIC CMS MCP
 
-34 個 tools 已實作（管理角色最多 34 個，editor 最多 32 個；依 scopes／功能開關再過濾），MCP／AI／寫入三個開關預設關閉。與 CMS 同 repo、同服務，沿用 Google 登入及既有 User；MCP 自行簽發 opaque bearer token，不接受 Google token 或 CMS cookie 直接呼叫 tools。完整架構及上線驗收項目見 [開發設計](../../../docs/mcp-development.md)。2026-12-09 新增項目及參考 repo 對照見 [CMS 上稿功能補齊](../../../docs/mcp-editor-comparison.md)。
+35 個 tools 已實作（管理角色最多 35 個，editor 最多 33 個；依 scopes／功能開關再過濾），MCP／AI／寫入三個開關預設關閉。與 CMS 同 repo、同服務，沿用 Google 登入及既有 User；MCP 自行簽發 opaque bearer token，不接受 Google token 或 CMS cookie 直接呼叫 tools。完整架構及上線驗收項目見 [開發設計](../../../docs/mcp-development.md)。2026-12-09 新增項目及參考 repo 對照見 [CMS 上稿功能補齊](../../../docs/mcp-editor-comparison.md)。
 
 ## 已提供的功能
 
@@ -24,6 +24,7 @@ ChatGPT 與 Claude 皆使用連線前授權：未驗證請求回 **HTTP 401 + `W
 | `get_current_user` | 目前 user ID、名稱、角色、scopes；不列其他使用者或 email |
 | `search_posts` | 標題關鍵字、state、publishTime 起訖，ID 遞增，每頁最多 50 筆 |
 | `get_post` | 單筆文章、version、brief、DraftJS 純文字內文；每次最多 8,000 字元，用 `nextCursor` 接續；非 contributor 另回傳各最多 100 筆標籤／分類／作者關聯，以及首圖、OG 圖、專題等；contentImages 提供最多 100 筆內文圖片 ID、圖說及 blockIndex，並非完整富文字匯出 |
+| `search_photos` | 依圖片名稱搜尋，建立時間由新到舊，同時間依 ID 降冪，無建立時間的舊圖排最後。限 admin、moderator、editor，僅需 `cms:read` |
 | `search_tags` | 名稱關鍵字，ID 遞增，每頁最多 50 筆；contributor 禁用 |
 | `check_tag_similarity` | 比對既有標籤向量，候選再次通過 Tag ACL，回傳名稱與距離；contributor 禁用 |
 | `find_similar_rss_articles` | 先確認 `postId` 可讀，以既有標題向量比對最近三個月 RSS，再經 RSS ACL 回傳來源／連結／摘要；contributor 禁用 |
@@ -46,6 +47,8 @@ ChatGPT 與 Claude 皆使用連線前授權：未驗證請求回 **HTTP 401 + `W
 | `create_location` / `update_location` | 地點名稱 |
 
 Admin/moderator 依 Keystone ACL 讀文章；editor/contributor **只讀自己建立的文章**，包含單筆查詢。MCP 使用 request-free Keystone context、明確 owner filter 和欄位白名單，不將 MCP body 偽裝成 GraphQL query、不使用 sudo 查內容。游標綁定 user、role、grant、查詢；內文游標另綁定內容 hash，文章修改後應重讀。找不到或不可見的單筆文章均回 `NOT_FOUND`，搜尋無結果回空陣列。
+
+用 `search_photos` 搭配 `{"pageSize":1}` 取得最新圖片，或用 `{"q":"年度回顧","pageSize":5}` 搜尋名稱。每頁預設 20 筆，最多 50 筆。回傳的 `items` 包含 `id`、`name`、`url`（優先使用原圖網址，無檔案時為 `null`）及 `createdAt`。續查時保留原查詢條件，將 `nextCursor` 傳入 `cursor`，直到 `nextCursor` 為 `null`。
 
 輸出限 128 KiB，標題／名稱／摘要有長度上限；`briefText` 最多 4,000 字元。文章 `search_posts` 仍為標題搜尋；相似度及報題由獨立 AI tools 提供。上稿相關工具使用固定欄位白名單；發布與線上內容編輯需額外 cms:publish；不提供刪除、帳號管理或任意 GraphQL。上述共用資料工具限 admin/moderator/editor（作者寫入另限 admin/moderator）；contributor 維持文字草稿功能，不能藉關聯 ID 繞過圖庫／分類／作者／標籤的查詢權限。
 

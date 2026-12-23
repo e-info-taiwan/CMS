@@ -55,6 +55,9 @@ const page = {
   pageSize: z.number().int().min(1).max(50).default(20),
   cursor: z.string().max(2048).optional(),
 }
+const nameSearch = z
+  .object({ q: z.string().trim().max(500).default(''), ...page })
+  .strict()
 const schemas = {
   ...submissionSchemas,
   ...editorialSchemas,
@@ -75,9 +78,8 @@ const schemas = {
   get_post: z
     .object({ postId: id, cursor: z.string().max(2048).optional() })
     .strict(),
-  search_tags: z
-    .object({ q: z.string().trim().max(500).default(''), ...page })
-    .strict(),
+  search_tags: nameSearch,
+  search_photos: nameSearch,
 }
 export type ToolName = keyof typeof schemas
 const descriptors = [
@@ -124,6 +126,11 @@ const descriptors = [
       '讀取可見文章的 version、純文字內文、分類標籤、圖庫關聯及 contentImages 圖片 ID／圖說／區塊位置；非完整富文字匯出。長文章使用 nextCursor 繼續讀取。',
   },
   {
+    name: 'search_photos',
+    description:
+      '依名稱關鍵字 q 搜尋圖庫，省略 q 可瀏覽全部。建立時間由新到舊，同時間按 ID 降冪，無日期置後。回傳 id、name、url、createdAt。取最新一張用 pageSize=1，續查將 nextCursor 傳入 cursor。',
+  },
+  {
     name: 'search_tags',
     description: '以名稱關鍵字搜尋標籤；contributor 無此權限。',
   },
@@ -158,14 +165,9 @@ function cursorEncode(secret: string, data: unknown): string {
   const raw = Buffer.from(JSON.stringify(data)).toString('base64url')
   return `${raw}.${sign(secret, raw)}`
 }
-function cursorDecode(
-  secret: string,
-  value: string | undefined,
-  binding: string
-): number {
-  if (!value) return 0
+function readCursor(secret: string, value: string, binding: string) {
   const [raw, mac, extra] = value.split('.')
-  if (extra || !equal(mac || '', sign(secret, raw)))
+  if (extra !== undefined || !equal(mac || '', sign(secret, raw)))
     throw new ToolError('INVALID_CURSOR')
   let data
   try {
@@ -173,14 +175,103 @@ function cursorDecode(
   } catch {
     throw new ToolError('INVALID_CURSOR')
   }
-  if (
-    data.binding !== binding ||
-    !Number.isSafeInteger(data.position) ||
-    data.position < 0
-  )
+  if (data?.binding !== binding) throw new ToolError('INVALID_CURSOR')
+  return data
+}
+function cursorDecode(
+  secret: string,
+  value: string | undefined,
+  binding: string
+): number {
+  if (!value) return 0
+  const data = readCursor(secret, value, binding)
+  if (!Number.isSafeInteger(data.position) || data.position < 0)
     throw new ToolError('INVALID_CURSOR')
   return data.position
 }
+const photoPosition = z.object({
+  id,
+  createdAt: z.string().datetime().nullable(),
+})
+const canSearchPhotos = (role: string) =>
+  ['admin', 'moderator', 'editor'].includes(role)
+
+async function searchPhotos(
+  context: KeystoneContext,
+  input: z.infer<typeof nameSearch>,
+  secret: string,
+  binding: string
+) {
+  let after: z.infer<typeof photoPosition> | undefined
+  if (input.cursor) {
+    const result = photoPosition.safeParse(
+      readCursor(secret, input.cursor, binding)
+    )
+    if (!result.success) throw new ToolError('INVALID_CURSOR')
+    after = result.data
+  }
+  const filter = input.q
+    ? { name: { contains: input.q, mode: 'insensitive' } }
+    : {}
+  const query = 'id name createdAt resized { original } imageFile { url }'
+  const take = input.pageSize + 1
+  // PostgreSQL sorts NULL first for DESC. Read undated legacy photos separately.
+  let rows =
+    after?.createdAt === null
+      ? []
+      : await context.query.Photo.findMany({
+          query,
+          take,
+          where: {
+            ...filter,
+            ...(after
+              ? {
+                  OR: [
+                    { createdAt: { lt: after.createdAt } },
+                    {
+                      createdAt: { equals: after.createdAt },
+                      id: { lt: after.id },
+                    },
+                  ],
+                }
+              : { createdAt: { not: { equals: null } } }),
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        })
+  if (rows.length < take) {
+    rows = rows.concat(
+      await context.query.Photo.findMany({
+        query,
+        take: take - rows.length,
+        where: {
+          ...filter,
+          createdAt: { equals: null },
+          ...(after?.createdAt === null ? { id: { lt: after.id } } : {}),
+        },
+        orderBy: [{ id: 'desc' }],
+      })
+    )
+  }
+  const items = rows.slice(0, input.pageSize).map((row) => ({
+    id: String(row.id),
+    name: String(row.name || '').slice(0, 1000),
+    url: row.resized?.original || row.imageFile?.url || null,
+    createdAt: row.createdAt,
+  }))
+  const last = items[items.length - 1]
+  return {
+    items,
+    nextCursor:
+      rows.length > input.pageSize
+        ? cursorEncode(secret, {
+            binding,
+            id: last.id,
+            createdAt: last.createdAt,
+          })
+        : null,
+  }
+}
+
 export function postAccess(identity: Identity) {
   return ['admin', 'moderator'].includes(identity.user.role)
     ? {}
@@ -523,8 +614,12 @@ export async function executeTool(
     }
   }
   if (identity.user.role === 'contributor') throw new ToolError('FORBIDDEN')
-  const input = parsed.data as z.infer<typeof schemas.search_tags>
+  const input = parsed.data as z.infer<typeof nameSearch>
   const binding = hash(JSON.stringify({ ...bindingBase, q: input.q }))
+  if (name === 'search_photos') {
+    if (!canSearchPhotos(identity.user.role)) throw new ToolError('FORBIDDEN')
+    return searchPhotos(context, input, secret, binding)
+  }
   const position = cursorDecode(secret, input.cursor, binding)
   const rows = await context.query.Tag.findMany({
     where: {
@@ -685,5 +780,6 @@ export function toolVisible(
     editorialWrite(name)
   )
     return !!runtime?.config.writeEnabled && !!runtime.draftRunner
+  if (name === 'search_photos') return canSearchPhotos(identity.user.role)
   return name !== 'search_tags' || identity.user.role !== 'contributor'
 }

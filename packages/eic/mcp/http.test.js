@@ -210,7 +210,7 @@ test('actual SDK code exchange, refresh, revoke and stateless tools work over HT
     body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
   })
   expect(listed.status).toBe(200)
-  expect(listed.json.result.tools).toHaveLength(11)
+  expect(listed.json.result.tools).toHaveLength(12)
   expect(listed.json.result.tools[0]._meta.securitySchemes[0].type).toBe(
     'oauth2'
   )
@@ -1040,7 +1040,7 @@ test('HTTP tools/list advertises granted editorial tools and keeps existing read
     body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
   })
   expect(response.status).toBe(200)
-  expect(response.json.result.tools).toHaveLength(29)
+  expect(response.json.result.tools).toHaveLength(30)
   const write = response.json.result.tools.find(
     (tool) => tool.name === 'update_post_draft'
   )
@@ -1075,7 +1075,20 @@ test('HTTP tools/list advertises granted editorial tools and keeps existing read
     headers,
     body: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   })
-  expect(limited.json.result.tools).toHaveLength(11)
+  expect(limited.json.result.tools).toHaveLength(12)
+  expect(
+    limited.json.result.tools.find((tool) => tool.name === 'search_photos')
+  ).toMatchObject({
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    securitySchemes: [{ type: 'oauth2', scopes: ['cms:read'] }],
+    inputSchema: {
+      properties: {
+        q: { type: 'string' },
+        pageSize: { maximum: 50 },
+        cursor: { type: 'string' },
+      },
+    },
+  })
   const denied = await request(f.app, 'POST', '/mcp', {
     headers,
     body: {
@@ -1222,7 +1235,7 @@ test('HTTP publishing requires explicit scope, advertises public effects, and di
     headers,
     body: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   })
-  expect(listed.json.result.tools).toHaveLength(32)
+  expect(listed.json.result.tools).toHaveLength(33)
   for (const name of ['update_post', 'publish_post', 'schedule_post']) {
     const tool = listed.json.result.tools.find((tool) => tool.name === name)
     expect(tool.annotations).toMatchObject({

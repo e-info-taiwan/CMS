@@ -166,3 +166,89 @@ test('unknown fields, writes, contributor tag access, and missing scopes are rej
     )
   ).rejects.toThrow('FORBIDDEN')
 })
+
+describe('search_photos', () => {
+  const findMany = jest.fn()
+  const search = (args, who = identity) =>
+    executeTool(
+      'search_photos',
+      args,
+      { query: { Photo: { findMany } } },
+      who,
+      config.secret
+    )
+  const createdAt = '2026-12-22T03:48:35.000Z'
+  const photo = {
+    id: '7',
+    name: 'AP10',
+    createdAt,
+    resized: { original: 'https://cdn.example/7.jpg' },
+    imageFile: { url: '/images/7.jpg' },
+  }
+  beforeEach(() => findMany.mockReset())
+
+  test('latest photo and stable pagination across ties and undated records', async () => {
+    const tied = {
+      id: '6',
+      name: 'AP9',
+      createdAt,
+      imageFile: { url: 'https://cdn.example/6.jpg' },
+    }
+    const legacy = { id: '8', name: 'AP8', createdAt: null }
+    findMany
+      .mockResolvedValueOnce([photo, tied])
+      .mockResolvedValueOnce([tied])
+      .mockResolvedValueOnce([legacy])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([legacy, { ...legacy, id: '2' }])
+      .mockResolvedValueOnce([{ ...legacy, id: '2' }])
+    const first = await search({ pageSize: 1 })
+    expect(first.items).toEqual([
+      { id: '7', name: 'AP10', createdAt, url: 'https://cdn.example/7.jpg' },
+    ])
+    expect(findMany.mock.calls[0][0]).toMatchObject({
+      take: 2,
+      where: { createdAt: { not: { equals: null } } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    })
+    const next = (cursor) => search({ pageSize: 1, cursor })
+    const second = await next(first.nextCursor)
+    expect(findMany.mock.calls[1][0].where.OR).toEqual([
+      { createdAt: { lt: createdAt } },
+      { createdAt: { equals: createdAt }, id: { lt: '7' } },
+    ])
+    expect(second.items[0].url).toBe('https://cdn.example/6.jpg')
+    const third = await next(second.nextCursor)
+    expect(third.items[0]).toMatchObject({ id: '8', url: null })
+    const last = await next(third.nextCursor)
+    expect(findMany.mock.calls[5][0].where).toEqual({
+      createdAt: { equals: null },
+      id: { lt: '8' },
+    })
+    expect(last.nextCursor).toBeNull()
+  })
+
+  test('binds cursor to keyword and grant, denies unauthorized access', async () => {
+    findMany.mockResolvedValueOnce([photo, photo])
+    const { nextCursor: cursor } = await search({ q: ' AP ', pageSize: 1 })
+    expect(findMany.mock.calls[0][0].where.name).toEqual({
+      contains: 'AP',
+      mode: 'insensitive',
+    })
+    await expect(search({ q: 'other', cursor })).rejects.toThrow(
+      'INVALID_CURSOR'
+    )
+    await expect(
+      search({ q: 'AP', cursor }, { ...identity, grantKey: 'other' })
+    ).rejects.toThrow('INVALID_CURSOR')
+    await expect(search({ pageSize: 51 })).rejects.toThrow('INVALID_ARGUMENTS')
+    for (const who of [
+      { ...identity, scopes: [] },
+      { ...identity, user: { id: '1', role: 'contributor' } },
+    ]) {
+      expect(require('./tools').toolVisible('search_photos', who)).toBe(false)
+      await expect(search({}, who)).rejects.toThrow('FORBIDDEN')
+    }
+    expect(findMany).toHaveBeenCalledTimes(1)
+  })
+})
