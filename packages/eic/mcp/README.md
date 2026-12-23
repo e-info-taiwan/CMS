@@ -124,6 +124,8 @@ Confidential client 將 method 設為 `client_secret_basic` 或 `client_secret_p
 
 OAuth 瀏覽器導向不需要加入這份 CORS allowlist：`/mcp-auth/authorize` 的 GET／表單 POST，以及 `/mcp-auth/continue` 的 GET，允許跨站或 `Origin: null` 的授權導向，但不向未核准 origin 回傳 CORS 許可。Client、redirect URI、PKCE 與 flow cookie 仍照常驗證；Google 登入／同意／連線撤銷的 POST 仍要求 CMS 同源 Origin 與 CSRF token。若舊版在開啟授權頁時回 `invalid_origin`，需部署此修正後重新發起連線；不要將 `null` 或 wildcard 加到 allowlist。
 
+登入、同意與連線管理的 HTML 頁面使用 `Referrer-Policy: same-origin`，讓瀏覽器同源表單 POST 保留 Origin；若使用 `no-referrer`，瀏覽器會送出 `Origin: null`，導致按下「允許連線」時被拒絕。API 與重新導向回應仍使用 `no-referrer`。部署此修正後，請從 MCP client 重新發起授權以載入新的頁面，不要沿用部署前已開啟的同意頁。
+
 ## AI 與草稿操作
 
 `MCP_AI_TOOLS_ENABLED`／`MCP_WRITE_ENABLED` 預設為 false，設定為 true 才 advertise 對應 scopes；既有只含 `cms:read` 的 grant 不會自動升權，必須重新連線並在同意頁授權。首次 401 challenge 及未傳 scope 的授權請求會列出目前啟用的功能 scopes。Tools/list 依 grant、role 及功能開關過濾，直接呼叫也重做檢查。

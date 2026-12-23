@@ -311,6 +311,7 @@ test('authorization binds browser, consent CSRF, user and issuer, and gives code
     headers,
   })
   expect(consent.status).toBe(200)
+  expect(consent.headers['referrer-policy']).toBe('same-origin')
   const transaction = consent.text.match(
     /name="transaction" value="([^"]+)"/
   )[1]
@@ -339,6 +340,7 @@ test('authorization binds browser, consent CSRF, user and issuer, and gives code
     body,
   })
   expect(good.status).toBe(302)
+  expect(good.headers['referrer-policy']).toBe('no-referrer')
   const redirect = new URL(good.headers.location)
   expect(redirect.searchParams.get('iss')).toBe(config.issuer)
   expect(redirect.searchParams.get('state')).toBe('original-state')
@@ -429,6 +431,7 @@ test.each([
       { headers }
     )
     expect(consent.status).toBe(200)
+    expect(consent.headers['referrer-policy']).toBe('same-origin')
     expect(consent.headers['access-control-allow-origin']).toBeUndefined()
     expect(consent.headers['content-security-policy']).toContain(
       "frame-ancestors 'none'"
@@ -560,6 +563,61 @@ test('canonical host, origin and request size are enforced before executing MCP 
     ).status
   ).toBe(401)
   expect(f.common.withSession).not.toHaveBeenCalled()
+})
+
+test('login and connection management forms preserve same-origin Origin; null Origin remains rejected', async () => {
+  const f = setup()
+  const query = new URLSearchParams({
+    client_id: 'test-client',
+    response_type: 'code',
+    redirect_uri: config.redirects[1],
+    resource: config.resource,
+    code_challenge: challenge(randomToken()),
+    code_challenge_method: 'S256',
+  })
+  const entry = await request(f.app, 'GET', '/mcp-auth/authorize?' + query)
+  expect(entry.headers['referrer-policy']).toBe('no-referrer')
+  const cookie = [entry.headers['set-cookie']].flat()[0].split(';')[0]
+  const login = await request(f.app, 'GET', entry.headers.location, {
+    headers: { cookie },
+  })
+  expect(login.headers['referrer-policy']).toBe('same-origin')
+  expect(login.text).toContain('action="/mcp-auth/login"')
+  const body = new URLSearchParams({
+    transaction: login.text.match(/name="transaction" value="([^"]+)"/)[1],
+    csrf: login.text.match(/name="csrf" value="([^"]+)"/)[1],
+    decision: 'allow',
+  }).toString()
+  const blocked = await request(f.app, 'POST', '/mcp-auth/login', {
+    headers: {
+      cookie,
+      origin: 'null',
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  })
+  expect(blocked.status).toBe(403)
+  const next = await request(f.app, 'POST', '/mcp-auth/login', {
+    headers: {
+      cookie,
+      origin: config.issuer,
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  })
+  expect(next.status).toBe(302)
+  expect(next.headers.location).toMatch(/^\/api\/auth\/google\/start\?from=/)
+  expect(next.headers['referrer-policy']).toBe('no-referrer')
+  const management = await request(f.app, 'GET', '/mcp-connections', {
+    headers: { cookie: 'cms-test-session=valid' },
+  })
+  expect(management.headers['referrer-policy']).toBe('same-origin')
+  const metadata = await request(
+    f.app,
+    'GET',
+    '/.well-known/oauth-authorization-server'
+  )
+  expect(metadata.headers['referrer-policy']).toBe('no-referrer')
 })
 
 test('HTTP/2 proxy preserves incoming authority only for enabled MCP routes', () => {

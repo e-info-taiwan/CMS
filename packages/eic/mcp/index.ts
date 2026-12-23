@@ -45,6 +45,11 @@ function scalar(value: unknown): string {
   return value
 }
 function page(res: express.Response, title: string, body: string) {
+  // no-referrer makes browser form POSTs send Origin: null, including to this
+  // same origin. Preserve the origin for our CSRF check while still suppressing
+  // Referer on cross-origin navigation. API and redirect responses keep the
+  // router's no-referrer policy.
+  res.setHeader('Referrer-Policy', 'same-origin')
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
