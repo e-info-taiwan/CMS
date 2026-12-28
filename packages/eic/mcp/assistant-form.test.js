@@ -122,3 +122,66 @@ test('free text uses the agent without a post; signed previews and Google links 
     },
   ])
 })
+
+test('assistant Markdown renders formatting but rejects raw HTML, tracking images and unsafe URLs', () => {
+  const React = require('react')
+  const { renderToStaticMarkup } = require('react-dom/server')
+  const {
+    AssistantMarkdown,
+  } = require('../lists/views/post/assistant-markdown')
+  const html = renderToStaticMarkup(
+    React.createElement(AssistantMarkdown, {
+      text: '**標題**\n\n1. 第一篇\n2. [第二篇](https://example.org/test)\n\n<script>bad()</script>\n\n[連結](javascript:bad) ![圖片](https://example.org/pixel.png)',
+    })
+  )
+  expect(html).toContain('<strong>標題</strong>')
+  expect(html).toContain('<ol start="1">')
+  expect(html).toContain('href="https://example.org/test"')
+  expect(html).not.toMatch(/<script|<img|href="javascript:|pixel.png/)
+})
+test('agent stream decodes split UTF-8, multiple records, and an incomplete response', async () => {
+  const {
+    readAssistantReply,
+  } = require('../lists/views/post/assistant-request')
+  const stream = (s) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          const bytes = new TextEncoder().encode(s)
+          const split = bytes.findIndex((b) => b > 127) + 1
+          controller.enqueue(bytes.slice(0, split))
+          controller.enqueue(bytes.slice(split))
+          controller.close()
+        },
+      }),
+      { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } }
+    )
+  const step = jest.fn()
+  const start = '{"step":{"label":"搜尋文章"}}\n'
+  expect(
+    await readAssistantReply(
+      stream(start + '{"result":{"answer":"完成"}}\n'),
+      step
+    )
+  ).toEqual({ answer: '完成' })
+  expect(step).toHaveBeenCalledWith({ label: '搜尋文章' })
+  await expect(readAssistantReply(stream(start), step)).rejects.toThrow(
+    'Incomplete'
+  )
+  expect(
+    await readAssistantReply(stream(start + '{"error":"FORBIDDEN"}\n'), step)
+  ).toEqual({ error: 'FORBIDDEN' })
+})
+test('timestamps are localized once for both model and citations across the UTC date boundary', () => {
+  const { taipeiTime, modelData } = require('./assistant-time')
+  const stamp = '2026-11-18T16:10:59.000Z'
+  const raw = { items: [{ publishTime: stamp, title: stamp }] }
+  expect(modelData(raw).items[0]).toEqual({
+    publishTime: '2026-11-19 00:10:59（台灣時間）',
+    title: stamp,
+  })
+  expect(raw.items[0].publishTime).toBe(stamp)
+  expect(taipeiTime('2026-11-18T08:10:59Z')).toBe(
+    '2026-11-18 16:10:59（台灣時間）'
+  )
+})

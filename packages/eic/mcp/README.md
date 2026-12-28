@@ -7,7 +7,7 @@
 從首頁、文章列表、新增文章或既有文章開啟右側「編輯助手」。使用同源的 `POST /api/editor-assistant` 和 Google CMS session。瀏覽器不用設定外部服務或取得 MCP token。外部 `/mcp` 仍只接受 OAuth。兩個入口共用 `executeTool`、`toolVisible`、Keystone ACL、AI 與寫入配額。每次請求都重新查詢帳號和文章存取權，admin、moderator 可處理可見文章，editor 僅限自己建立的文章。contributor 無助手操作權。舊密碼 session 仍須先用 Google 登入。
 
 - `MCP_ENABLED=true` 並設定同源的 `MCP_OAUTH_ISSUER` 後顯示入口。既有 Post 需先有 ID。Keystone 5.2.0 的 ItemPage patch 透過標題 controller 掛載表單元件，升級時請驗證表單回填、唯讀和未儲存狀態。開發環境更新 patch 後需套用根目錄 patches 並重新建置 Admin UI。
-- 「推薦相關文章」依當前表單的標籤比對。摘要與自然語言指令需 `MCP_AI_TOOLS_ENABLED=true` 和伺服器 `GEMINI_API_KEY`，模型沿用 `GEMINI_MODEL`。「建議標籤」還需要 `FEATURE_TOGGLE_TAG_VECTOR`、`FEATURE_TOGGLE_POST_VECTOR` 與既有向量服務。AI 會收到文章文字，未儲存內容只隨當次請求傳入，助手不保存對話或稿件快照。
+- 「推薦相關文章」先比對當前表單標籤，沒有標籤或筆數不足時，若已開啟 `FEATURE_TOGGLE_POST_VECTOR`，會以已儲存的文章向量補齊。摘要與自然語言指令需 `MCP_AI_TOOLS_ENABLED=true` 和伺服器 `GEMINI_API_KEY`，模型沿用 `GEMINI_MODEL`。「建議標籤」還需要 `FEATURE_TOGGLE_TAG_VECTOR`、`FEATURE_TOGGLE_POST_VECTOR` 與既有向量服務。AI 會收到文章文字，未儲存內容只隨當次請求傳入，助手不保存對話或稿件快照。
 - 摘要以純文字取代前言，標題可透過編輯指令改寫。標籤和相關文章僅追加勾選項目，尚未建檔的標籤列為參考。按「套用」後仍需儲存文章。表單已變動時請重新取得建議。
 - `MCP_WRITE_ENABLED=true` 時，草稿與排程文章可在儲存後另行確認發布或排程。確認票據綁定使用者、文章版本、操作及時間，兩分鐘有效，僅能使用一次。排程使用瀏覽器時區並轉成 UTC，仍需部署下方的 `mcp:publish-due` worker 才會到期發布。若確認時連線中斷，先核對文章狀態再操作。
 
@@ -19,6 +19,12 @@
 - 文章頁可以先查「最新十張圖片」，再說「用第二張當首圖」。標題、前言、首圖、標籤或相關文章由 `propose_edit` 提出修改，伺服器重新核對關聯 ID。套用只會更新開啟中的表單。模型無法直接呼叫建立、儲存、發布、排程或確認操作。
 - 瀏覽器送出最近六輪問答及結果 ID。Gemini 可收到這些內容、目前表單的稿件文字與查詢結果。單次提問至多五輪模型回應、六個模型工具呼叫，每次搜尋最多 30 筆。聊天沿用 AI 配額，另行使用 AI 工具會計入工具配額。
 - 貼入 Google Docs／Drive 連結或調整已開啟的新稿預覽時，沿用文件匯入與人工確認流程。需回到一般查詢時，先建立草稿或取消預覽。
+
+### 查詢進度與推薦來源
+
+- 抽屜以 `Accept: application/x-ndjson` 接收工具開始、結束及最終回答。展開已完成的查詢可查看工具名稱和筆數。未指定此格式的客戶端仍收到 JSON。工具事件不含查詢參數、文章內容或憑證。
+- Gemini 讀取的工具時間與引用卡片都使用台灣時間。外部 MCP 仍傳回標準 ISO 時間。對話支援 Markdown 清單、粗體及 HTTP(S) 連結，禁止執行原始 HTML 和載入外部圖片。
+- `find_related_posts` 在共同標籤結果後追加向量候選，分別標示 `method: tags` 和 `method: vector`。向量搜尋沿用報題功能的模型、距離門檻、候選上限及分類排除規則，使用 PostVector 既有 document 向量，不會即時產生向量。原文未建索引或合格候選不足時，可能少於要求筆數。所有候選限近五年已發布且有權讀取的其他文章。
 
 ### 在對話建立新稿
 

@@ -1,5 +1,6 @@
-import type { Reference } from '../../../mcp/agent'
+import type { AgentStep, Reference } from '../../../mcp/agent'
 export type Turn = {
+  steps?: AgentStep[]
   references?: Reference[]
   message: string
   answer?: string
@@ -30,5 +31,36 @@ export function chatRequest(
           ? [{ kind: 'post', id: h.id }]
           : h.references?.map(({ kind, id }) => ({ kind, id })) || [],
       })),
+  }
+}
+
+// A line or a UTF-8 character may span multiple HTTP chunks.
+export async function readAssistantReply(
+  response: Response,
+  onStep: (step: AgentStep) => void
+) {
+  if (!response.headers.get('content-type')?.startsWith('application/x-ndjson'))
+    return response.json()
+  if (!response.body) throw Error('Missing response stream')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const lines = buffer.split('\n')
+      buffer = done ? '' : lines.pop() || ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const event = JSON.parse(line)
+        if (event.error) return { error: event.error }
+        if (event.result) return event.result
+        if (event.step) onStep(event.step)
+      }
+      if (done) throw Error('Incomplete response stream')
+    }
+  } finally {
+    reader.releaseLock()
   }
 }

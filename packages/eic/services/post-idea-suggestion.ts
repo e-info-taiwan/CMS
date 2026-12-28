@@ -465,27 +465,42 @@ const summarizeRawPost = (post: PostResult): PostIdeaDebugPost => ({
   matchedKeywords: [],
 })
 
-async function findPostVectorCandidates({
+export async function findPostVectorCandidates({
   context,
   embedding,
   access,
 }: {
   context: KeystoneContext
-  embedding: number[]
-  access?: PostIdeaAccess
+  embedding: number[] | { postId: number }
+  access?: Pick<PostIdeaAccess, 'ownerId'>
 }) {
   const config = envVar.postIdeaSuggestion
+  // For related articles reuse the stored document vector inside PostgreSQL.
+  // Only the two fixed SQL fragments vary. IDs and model names remain bound.
+  const byPost = !Array.isArray(embedding)
+  const target = byPost
+    ? `(SELECT src.embedding FROM "PostVector" src
+         JOIN "Post" source_post ON source_post.id = src."post"
+         WHERE src."post" = $1::int AND src.kind = $2 AND src.model = $3
+           AND ($9::int IS NULL OR source_post."createdBy" = $9))`
+    : 'CAST($1 AS vector)'
+  const published = byPost
+    ? `AND pv."post" <> $1::int AND owner_post.state = 'published'
+       AND owner_post."publishTime" BETWEEN (NOW() AT TIME ZONE 'UTC') - INTERVAL '5 years'
+                                         AND (NOW() AT TIME ZONE 'UTC')`
+    : ''
   const rows = (await context.prisma.$queryRawUnsafe(
     `SELECT pv."post" AS "postId",
             pv."sourcePreview",
-            pv."embedding" <=> CAST($1 AS vector) AS distance
+            pv."embedding" <=> ${target} AS distance
      FROM "PostVector" pv
      JOIN "Post" owner_post ON owner_post.id = pv."post"
      WHERE ($9::int IS NULL OR owner_post."createdBy" = $9)
+       ${published}
        AND pv."kind" = $2
        AND pv."model" = $3
        AND pv."embedding" IS NOT NULL
-       AND (pv."embedding" <=> CAST($1 AS vector)) <= $4
+       AND (pv."embedding" <=> ${target}) <= $4
        AND NOT EXISTS (
          SELECT 1
          FROM "_Category_posts" cp
@@ -497,9 +512,9 @@ async function findPostVectorCandidates({
              OR (s."slug" = $6 AND c."slug" = ANY($7::text[]))
            )
        )
-     ORDER BY pv."embedding" <=> CAST($1 AS vector) ASC
+     ORDER BY pv."embedding" <=> ${target} ASC
      LIMIT $8`,
-    toVectorLiteral(embedding),
+    byPost ? embedding.postId : toVectorLiteral(embedding),
     POST_VECTOR_KIND_DOCUMENT,
     envVar.tagEmbedding.vertex.model,
     config.maxDistance,

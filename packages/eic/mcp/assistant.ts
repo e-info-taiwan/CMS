@@ -138,9 +138,27 @@ export function registerAssistant(
               throw new ToolError('FORBIDDEN')
             return current
           }
-          res.json(
-            await askAgent(input, { role: user.role, available, run }, fresh)
+          const stream = req.get('accept') === 'application/x-ndjson'
+          if (stream) {
+            res.set({
+              'Content-Type': 'application/x-ndjson; charset=utf-8',
+              'Cache-Control': 'no-store, no-transform',
+              'X-Accel-Buffering': 'no',
+            })
+            res.flushHeaders()
+          }
+          const result = await askAgent(
+            input,
+            { role: user.role, available, run },
+            fresh,
+            stream
+              ? (step) => {
+                  if (!res.destroyed) res.write(JSON.stringify({ step }) + '\n')
+                }
+              : undefined
           )
+          if (stream) res.end(JSON.stringify({ result }) + '\n')
+          else res.json(result)
           return
         }
         if (input.action === 'compose' || input.action === 'create') {
@@ -349,6 +367,10 @@ export function registerAssistant(
         })
       } catch (error) {
         const code = error instanceof ToolError ? error.code : 'ASSISTANT_ERROR'
+        if (res.headersSent) {
+          if (!res.destroyed) res.end(JSON.stringify({ error: code }) + '\n')
+          return
+        }
         res
           .status(
             code === 'GOOGLE_REQUIRED'

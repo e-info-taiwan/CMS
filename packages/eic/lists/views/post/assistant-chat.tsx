@@ -1,4 +1,6 @@
-import { chatRequest, Turn } from './assistant-request'
+import { AssistantMarkdown } from './assistant-markdown'
+import { taipeiTime } from '../../../mcp/assistant-time'
+import { chatRequest, Turn, readAssistantReply } from './assistant-request'
 import { snapshot, FormValues, Suggestion } from './assistant-form'
 import type { Reference } from '../../../mcp/agent'
 import { AssistantLabel } from './assistant-label'
@@ -104,7 +106,13 @@ export function Chat({
     try {
       const response = await fetch('/api/editor-assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept:
+            body.action === 'agent'
+              ? 'application/x-ndjson'
+              : 'application/json',
+        },
         body: JSON.stringify({
           ...body,
           postId,
@@ -113,8 +121,21 @@ export function Chat({
         }),
         signal: AbortSignal.timeout(115000),
       })
-      const result = await response.json()
-      if (!response.ok) {
+      const result = await readAssistantReply(response, (step) => {
+        if (!step.done) {
+          setBusy('正在' + step.label)
+          return
+        }
+        setBusy('正在整理回答')
+        setHistory((h) =>
+          h.map((turn, i) =>
+            i === h.length - 1
+              ? { ...turn, steps: [...(turn.steps || []), step] }
+              : turn
+          )
+        )
+      })
+      if (!response.ok || result.error) {
         if (creating) setRetry(body)
         setError(result.error || 'FAILED')
         return
@@ -212,6 +233,22 @@ export function Chat({
         {history.map((turn, i) => (
           <div key={i}>
             {turn.message && <p className="mine">{turn.message}</p>}
+            {!!turn.steps?.length && (
+              <details className="agent-steps">
+                <summary>
+                  {turn.steps.map((s) => s.label).join('、')} · 已完成
+                </summary>
+                {turn.steps.map((step, index) => (
+                  <div key={index}>
+                    ✓ {step.label}
+                    {step.count !== undefined
+                      ? ' · ' + step.count + ' 筆'
+                      : ''}{' '}
+                    <code>{step.name}</code>
+                  </div>
+                ))}
+              </details>
+            )}
             {turn.id ? (
               <p>
                 草稿已建立。
@@ -220,7 +257,7 @@ export function Chat({
                 </a>
               </p>
             ) : (
-              turn.answer && <p className="agent-answer">{turn.answer}</p>
+              turn.answer && <AssistantMarkdown text={turn.answer} />
             )}
             {!!turn.references?.length && (
               <ol className="sources">
@@ -242,14 +279,12 @@ export function Chat({
                     >
                       {ref.label} #{ref.id}
                     </a>
-                    {ref.date && (
+                    {ref.method && (
                       <small>
-                        {new Date(ref.date).toLocaleString('zh-TW', {
-                          timeZone: 'Asia/Taipei',
-                          hour12: false,
-                        })}
+                        {ref.method === 'vector' ? '文章向量相似' : '共同標籤'}
                       </small>
                     )}
+                    {ref.date && <small>{taipeiTime(ref.date)}</small>}
                     {ref.url && (
                       <a href={ref.url} target="_blank" rel="noreferrer">
                         查看原圖 ↗

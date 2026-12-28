@@ -42,7 +42,15 @@ export const panelCss = `
 .eic-assist .welcome h2 {font-size:24px}
 .eic-assist .welcome .actions {justify-content:flex-start;margin-top:16px}
 .eic-assist .chat-tools {margin:0;border:0;padding:0}
-.eic-assist .agent-answer {white-space:pre-wrap}
+.eic-assist .agent-answer {overflow-wrap:anywhere}
+.eic-assist .agent-answer p {white-space:pre-line}
+.eic-assist .agent-answer :is(ol,ul) {padding-left:1.5em;margin:6px 0}
+.eic-assist .agent-answer :is(h1,h2,h3) {font-size:17px;line-height:1.5;margin:12px 0 6px}
+.eic-assist .agent-answer pre,.eic-assist .agent-answer table {display:block;overflow:auto;max-width:100%}
+.eic-assist .agent-answer :is(td,th) {border:1px solid #d9e4e5;padding:4px 8px}
+.eic-assist .agent-answer a {color:#08675d}
+.eic-assist .agent-steps {font-size:13px;color:#47646a;margin-bottom:10px}
+.eic-assist .agent-steps code {font-size:12px}
 .eic-assist .sources {padding-left:22px;font-size:14px}
 .eic-assist .sources li {margin-bottom:10px}
 .eic-assist .sources a {color:#08675d;text-underline-offset:3px}

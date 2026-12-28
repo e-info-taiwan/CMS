@@ -14,7 +14,11 @@ jest.mock('../environment-variables', () => ({
       postIdeaSuggestions: true,
       photoVector: true,
     },
-    tagEmbedding: { similarityCheck: { enabled: true } },
+    tagEmbedding: {
+      vertex: { model: 'test' },
+      similarityCheck: { enabled: true },
+    },
+    postIdeaSuggestion: { maxDistance: 0.62, candidateLimit: 50 },
   },
 }))
 
@@ -1311,6 +1315,7 @@ describe('CMS editor assistant', () => {
       })
     )
     f = setup({ writeEnabled: true, aiEnabled: true }, runner)
+    f.context.prisma = { $queryRawUnsafe: async () => [] }
     f.common.withRequest = async () => ({
       session: {
         itemId: '1',
@@ -1358,6 +1363,84 @@ describe('CMS editor assistant', () => {
     })
     afterEach(() => {
       env.ai = old
+    })
+    test('streams authorized tool events before the answer without leaking arguments', async () => {
+      generateContent
+        .mockResolvedValueOnce(call('search_posts', { q: 'private query' }))
+        .mockResolvedValueOnce({ text: '完成' })
+      const res = await send(ask, { accept: 'application/x-ndjson' })
+      expect(res.headers['content-type']).toContain('application/x-ndjson')
+      const events = res.text
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(events).toMatchObject([
+        { step: { name: 'search_posts', label: '搜尋文章', done: false } },
+        { step: { name: 'search_posts', done: true, count: 1 } },
+        { result: { answer: '完成' } },
+      ])
+      expect(res.text).not.toContain('private query')
+    })
+    test('stream returns a terminal error without announcing an unauthorized operation', async () => {
+      generateContent.mockResolvedValueOnce(call('publish_post'))
+      const res = await send(ask, { accept: 'application/x-ndjson' })
+      expect(res.json).toEqual({ error: 'FORBIDDEN' })
+      expect(runner).not.toHaveBeenCalled()
+    })
+    test('follow-up about an untagged post returns vector references, local time and progress', async () => {
+      const publishTime = '2026-11-18T08:10:59.000Z'
+      const articles = ['20', '21', '22'].map((id) => ({
+        id,
+        title: '文章' + id,
+        publishTime,
+      }))
+      f.context.query.Post.findMany
+        .mockResolvedValueOnce([{ id: '243179', tags: [] }])
+        .mockResolvedValueOnce(articles)
+      f.context.prisma.$queryRawUnsafe = jest.fn(async () =>
+        articles.map(({ id }) => ({ postId: Number(id), distance: 0.2 }))
+      )
+      generateContent
+        .mockResolvedValueOnce(
+          call('find_related_posts', { postId: '243179', limit: 3 })
+        )
+        .mockResolvedValueOnce({ text: '**三篇相關文章**' })
+      const history = [
+        {
+          question: ask.instruction,
+          answer: '最新文章',
+          references: [{ kind: 'post', id: '243179' }],
+        },
+      ]
+      const res = await send(
+        { ...ask, history, instruction: '幫我找三篇跟它相關的文章' },
+        { accept: 'application/x-ndjson' }
+      )
+      const events = res.text
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(events[1].step).toMatchObject({
+        name: 'find_related_posts',
+        count: 3,
+        done: true,
+      })
+      expect(events[2].result.references).toEqual(
+        articles.map((a) => ({
+          id: a.id,
+          label: a.title,
+          kind: 'post',
+          date: publishTime,
+          method: 'vector',
+        }))
+      )
+      const response =
+        generateContent.mock.calls[1][0].contents[2].parts[0].functionResponse
+          .response
+      expect(response.items[0].publishTime).toBe(
+        '2026-11-18 16:10:59（台灣時間）'
+      )
+      expect(runner).not.toHaveBeenCalled()
     })
     test('homepage latest question dispatches an ACL-filtered search, passes Gemini the response and returns a source', async () => {
       const row = {
@@ -1408,7 +1491,9 @@ describe('CMS editor assistant', () => {
       expect(contents[2].parts[0].functionResponse).toMatchObject({
         name: 'search_posts',
         id: 'c1',
-        response: { items: [row] },
+        response: {
+          items: [{ ...row, publishTime: '2025-05-20 09:00:00（台灣時間）' }],
+        },
       })
       expect(runner).not.toHaveBeenCalled()
     })

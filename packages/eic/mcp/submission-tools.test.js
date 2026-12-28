@@ -2,7 +2,11 @@
 /* eslint-disable @typescript-eslint/no-var-requires */
 jest.mock('../environment-variables', () => ({
   __esModule: true,
-  default: { featureToggle: { photoVector: true } },
+  default: {
+    featureToggle: { photoVector: true, postVector: true },
+    tagEmbedding: { vertex: { model: 'test' } },
+    postIdeaSuggestion: { maxDistance: 0.62, candidateLimit: 50 },
+  },
 }))
 jest.mock('../services/photo-phash-duplicates', () => ({
   findExactPHashDuplicatePhotos: jest.fn(),
@@ -307,3 +311,45 @@ test('style checks preserve quotes and URLs, return stable UTF-16 positions and 
       finding.original
     )
 })
+
+test.each([true, false])(
+  'stored document vectors fill missing recommendations with ACL checks (has tags %s)',
+  async (hasTags) => {
+    const tags = hasTags ? [{ id: '7', name: '能源' }] : []
+    const findMany = jest.fn().mockResolvedValueOnce([{ id: '1', tags }])
+    if (hasTags)
+      findMany.mockResolvedValueOnce([{ id: '2', title: '共同標籤', tags }])
+    const visible = [
+      { id: '4', title: '第四篇' },
+      { id: '2', title: '第二篇' },
+      { id: '3', title: '第三篇' },
+    ]
+    findMany.mockResolvedValueOnce(visible)
+    const sql = jest.fn(async () =>
+      [1, 2, 9, 3, 4].map((postId) => ({
+        postId,
+        distance: 0.22,
+        sourcePreview: 'private',
+      }))
+    )
+    const result = await call(
+      'find_related_posts',
+      { postId: '1', limit: 3 },
+      { query: { Post: { findMany } }, prisma: { $queryRawUnsafe: sql } }
+    )
+    expect(sql.mock.calls[0][1]).toBe(1)
+    expect(sql.mock.calls[0][9]).toBe(1)
+    expect(findMany.mock.calls.at(-1)[0].where.AND).toMatchObject([
+      { createdBy: { id: { equals: '1' } } },
+      { state: { equals: 'published' }, id: { not: { equals: '1' } } },
+      { id: { in: hasTags ? ['9', '3', '4'] : ['2', '9', '3', '4'] } },
+    ])
+    expect(result.items.map((i) => i.id)).toEqual(['2', '3', '4'])
+    expect(result.items.map((i) => i.method)).toEqual([
+      hasTags ? 'tags' : 'vector',
+      'vector',
+      'vector',
+    ])
+    expect(JSON.stringify(result)).not.toContain('private')
+  }
+)

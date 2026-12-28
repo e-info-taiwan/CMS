@@ -33,7 +33,7 @@ export const submissionDescriptions = {
   match_post_tags:
     '以可讀文章文字比對既有標籤，不使用 AI、不新增或連結標籤。每次掃描最多 1000 個標籤；有 nextAfterTagId 時可繼續掃描。',
   find_related_posts:
-    '依共同標籤推薦近五年已發布且有權讀取的相關文章，最多 10 筆。editor 僅限自己文章；最多比較最近 100 篇候選，不自動修改關聯。',
+    '依共同標籤推薦近五年已發布且有權讀取的相關文章，數量不足時以現有文章向量搜尋補齊，無標籤也可查詢，最多 10 筆。editor 僅限自己文章；最多比較最近 100 篇候選，不自動修改關聯。',
   check_editorial_style:
     '檢查繁體中文編輯用字、常見錯字、全半形與日期格式，只回報建議，不改稿或呼叫 AI。位置為 UTF-16 offset。',
   preview_post_draft:
@@ -247,36 +247,35 @@ export async function executeSubmission(
   }
   const tagIds =
     draft?.tagIds ?? (post.tags || []).map((tag: { id: string }) => tag.id)
-  if (!tagIds.length) return { items: [], applied: false }
+  const limit = submissionSchemas.find_related_posts.parse(args).limit
   const cutoff = new Date()
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 5)
-  const rows = await context.query.Post.findMany({
-    where: {
-      AND: [
-        ownerFilter(identity),
-        {
-          id: { not: { equals: input.postId } },
-          state: { equals: 'published' },
-          publishTime: {
-            gte: cutoff.toISOString(),
-            lte: new Date().toISOString(),
-          },
-          tags: { some: { id: { in: tagIds } } },
+  const eligible = {
+    id: { not: { equals: input.postId } },
+    state: { equals: 'published' },
+    publishTime: { gte: cutoff.toISOString(), lte: new Date().toISOString() },
+  }
+  const rows = !tagIds.length
+    ? []
+    : await context.query.Post.findMany({
+        where: {
+          AND: [
+            ownerFilter(identity),
+            { ...eligible, tags: { some: { id: { in: tagIds } } } },
+          ],
         },
-      ],
-    },
-    take: 101,
-    orderBy: [{ publishTime: 'desc' }, { id: 'desc' }],
-    query:
-      'id title publishTime tags(take: 100, orderBy: { id: asc }) { id name }',
-  })
+        take: 101,
+        orderBy: [{ publishTime: 'desc' }, { id: 'desc' }],
+        query:
+          'id title publishTime tags(take: 100, orderBy: { id: asc }) { id name }',
+      })
   const candidates = rows.slice(0, 100)
   const frequency = new Map<string, number>()
   for (const row of candidates)
     for (const tag of row.tags || [])
       if (tagIds.includes(tag.id))
         frequency.set(tag.id, (frequency.get(tag.id) || 0) + 1)
-  const items = candidates
+  const ranked = candidates
     .map((row) => {
       const sharedTags = (row.tags || []).filter((tag: { id: string }) =>
         tagIds.includes(tag.id)
@@ -298,6 +297,51 @@ export async function executeSubmission(
         b.score - a.score ||
         Date.parse(b.publishTime) - Date.parse(a.publishTime)
     )
-    .slice(0, submissionSchemas.find_related_posts.parse(args).limit)
-  return { items, candidateLimitReached: rows.length > 100, applied: false }
+    .slice(0, limit)
+  const items = ranked.map((row) => ({ ...row, method: 'tags' }))
+  const result = {
+    items,
+    candidateLimitReached: rows.length > 100,
+    applied: false,
+  }
+  if (items.length >= limit || !envVar.featureToggle.postVector) return result
+  const { findPostVectorCandidates } = await import(
+    '../services/post-idea-suggestion'
+  )
+  const vectors = await findPostVectorCandidates({
+    context,
+    embedding: { postId: Number(input.postId) },
+    access: {
+      ownerId:
+        identity.user.role === 'editor' ? Number(identity.user.id) : null,
+    },
+  })
+  const seen = new Set([input.postId, ...items.map((item) => String(item.id))])
+  const ids = vectors.map((v) => String(v.postId)).filter((id) => !seen.has(id))
+  if (!ids.length) return result
+  // The raw similarity index never grants access. Read labels only through Keystone.
+  const visible = await context.query.Post.findMany({
+    where: { AND: [ownerFilter(identity), eligible, { id: { in: ids } }] },
+    take: ids.length,
+    query: 'id title publishTime',
+  })
+  const byId = new Map(visible.map((row) => [String(row.id), row]))
+  const extra = vectors.flatMap(({ postId, distance }) => {
+    const id = String(postId)
+    const row = byId.get(id)
+    if (!row || seen.has(id)) return []
+    seen.add(id)
+    return [
+      {
+        id,
+        title: row.title,
+        publishTime: row.publishTime,
+        sharedTags: [],
+        method: 'vector',
+        distance,
+        score: 1 - distance,
+      },
+    ]
+  })
+  return { ...result, items: [...items, ...extra].slice(0, limit) }
 }

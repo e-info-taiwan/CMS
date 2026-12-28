@@ -139,7 +139,7 @@ function Panel({ item, values, modes, dirty, saving, change }: Props) {
     })
   }
   function suggest(kind: keyof typeof labels) {
-    void perform('正在取得建議', async () => {
+    void perform('正在' + labels[kind], async () => {
       setReview(undefined)
       const result = await request<Suggestion>(postId, {
         action: 'suggest',
@@ -433,9 +433,8 @@ function Panel({ item, values, modes, dirty, saving, change }: Props) {
                                 ))}
                                 {!diff.options.length && (
                                   <p>
-                                    {result?.kind === 'related' &&
-                                    !snapshot(values).tagIds.length
-                                      ? '請先在表單加入標籤，再推薦相關文章。'
+                                    {result?.kind === 'related'
+                                      ? '目前沒有其他可加入的相關文章。'
                                       : '目前沒有其他可加入的項目。'}
                                   </p>
                                 )}
