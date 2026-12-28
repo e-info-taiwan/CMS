@@ -125,7 +125,7 @@ function append(
   }
 }
 
-// contentUri is a temporary credential. Never forward OAuth headers, follow
+// contentUri is a temporary credential. Never forward OAuth headers, blindly follow
 // redirects, fetch sourceUri, or put the URL into a preview, ticket or log.
 async function download(
   uri: string,
@@ -151,12 +151,29 @@ async function download(
       !/^(?:[a-z0-9-]+\.)+googleusercontent\.com$/.test(url.hostname))
   )
     throw invalid
-  const response = await fetch(url.href, {
-    redirect: 'error',
+  const options = {
+    redirect: docsImage ? 'manual' : 'error',
     credentials: 'omit',
     cache: 'no-store',
     signal,
-  })
+  } as const
+  let response = await fetch(url.href, options)
+  // Google Docs may issue one signed redirect to its image CDN.
+  if (docsImage && response.status === 302) {
+    const location = response.headers.get('location')
+    await response.body?.cancel()
+    if (!location) throw invalid
+    const target = new URL(location)
+    if (
+      target.protocol !== 'https:' ||
+      target.username ||
+      target.password ||
+      target.port ||
+      !/^lh[0-9]+-rt[.]googleusercontent[.]com$/.test(target.hostname)
+    )
+      throw invalid
+    response = await fetch(target.href, { ...options, redirect: 'error' })
+  }
   const mimeType = response.headers
     .get('content-type')
     ?.split(';')[0]

@@ -184,9 +184,45 @@ test('accepts Google Docs inline content on docs-images-rt without forwarding cr
   expect(doc.uploads).toHaveLength(1)
   expect(global.fetch).toHaveBeenCalledWith(
     contentUri,
-    expect.objectContaining({ redirect: 'error', credentials: 'omit' })
+    expect.objectContaining({ redirect: 'manual', credentials: 'omit' })
   )
   expect(JSON.stringify(doc)).not.toContain('temporary')
+})
+const docsUri = 'https://docs.google.com/docs-images-rt/sample'
+test('follows one validated Docs image redirect and preserves its caption', async () => {
+  const location = 'https://lh7-rt.googleusercontent.com/image?key=private'
+  global.fetch.mockResolvedValueOnce(
+    new Response(null, { status: 302, headers: { location } })
+  )
+  const doc = await importDocs(
+    [tab([para([inline]), para([run('圖說：測試')])], docsUri)],
+    '測試'
+  )
+  expect(global.fetch).toHaveBeenCalledTimes(2)
+  expect(global.fetch.mock.calls[1]).toEqual([
+    location,
+    expect.objectContaining({ redirect: 'error', credentials: 'omit' }),
+  ])
+  expect(global.fetch.mock.calls[1][1].headers).toBeUndefined()
+  expect(doc.uploads[0].description).toBe('圖說：測試')
+  expect(JSON.stringify(doc)).not.toContain('private')
+})
+test.each([
+  'http://lh7-rt.googleusercontent.com/i',
+  'https://lh7-rt.googleusercontent.com.evil.test/i',
+  'https://127.0.0.1/i',
+  'https://user@lh7-rt.googleusercontent.com/i',
+  'https://lh7-rt.googleusercontent.com:8080/i',
+  'https://docs.google.com/docs-images-rt/loop',
+  '',
+])('rejects unsafe Docs image redirect %s', async (location) => {
+  global.fetch.mockResolvedValueOnce(
+    new Response(null, { status: 302, headers: { location } })
+  )
+  await expect(
+    importDocs([tab([para([inline])], docsUri)], '測試')
+  ).rejects.toMatchObject({ code: 'DOC_IMAGE' })
+  expect(global.fetch).toHaveBeenCalledTimes(1)
 })
 test.each([
   'https://docs.google.com/other/sample-image?key=temporary',
