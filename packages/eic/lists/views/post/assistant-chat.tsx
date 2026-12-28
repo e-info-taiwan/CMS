@@ -1,3 +1,4 @@
+import { AssistantLabel } from './assistant-label'
 import { DocsPreview } from './docs-preview'
 import type { RichBlock } from '../../../mcp/content'
 import React, { useEffect, useRef, useState } from 'react'
@@ -335,13 +336,16 @@ export function NewDraftAssistant() {
       <button
         type="button"
         className="launch primary"
+        aria-haspopup="dialog"
         onClick={() => dialog.current?.showModal()}
       >
-        編輯助手
+        <AssistantLabel />
       </button>
       <dialog ref={dialog} aria-label="編輯助手">
         <header>
-          <strong>編輯助手</strong>
+          <strong>
+            <AssistantLabel />
+          </strong>
           <button type="button" onClick={() => dialog.current?.close()}>
             關閉
           </button>

@@ -11,7 +11,9 @@ export const panelCss = `
 .eic-assist button:hover:not(:disabled) {background:#e6f4f1;color:#164850}
 .eic-assist button.primary {background:#08675d;color:white;border-color:#08675d}
 .eic-assist button:disabled {opacity:.5;cursor:not-allowed}
-.eic-assist .launch {position:fixed;right:18px;bottom:80px;z-index:25;padding:11px 18px;border-radius:24px;box-shadow:0 3px 14px #00262130}
+.eic-assist .launch {position:fixed;right:18px;bottom:80px;z-index:25;padding:3px 17px 3px 8px;border-radius:24px;box-shadow:0 3px 14px #00262130}
+.eic-assist .assistant-label {display:inline-flex;align-items:center;gap:6px;vertical-align:middle}
+.eic-assist header .assistant-label svg {width:24px;height:30px}
 .eic-assist fieldset,.eic-assist section {border:0;border-top:1px solid #d9e4e5;margin:22px 0 0;padding:16px 0;min-width:0}
 .eic-assist legend {font-weight:650;padding:0 10px 0 0}
 .eic-assist label,.eic-assist small {display:block;margin:12px 0 6px}

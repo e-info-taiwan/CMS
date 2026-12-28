@@ -139,12 +139,16 @@ async function download(
   } catch {
     throw invalid
   }
+  const docsImage =
+    url.hostname === 'docs.google.com' &&
+    /^[/]docs-images-rt[/][A-Za-z0-9_=-]+$/.test(url.pathname)
   if (
     url.protocol !== 'https:' ||
     url.username ||
     url.password ||
     url.port ||
-    !/^(?:[a-z0-9-]+\.)+googleusercontent\.com$/.test(url.hostname)
+    (!docsImage &&
+      !/^(?:[a-z0-9-]+\.)+googleusercontent\.com$/.test(url.hostname))
   )
     throw invalid
   const response = await fetch(url.href, {

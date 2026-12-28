@@ -1,3 +1,4 @@
+import { AssistantLabel } from './assistant-label'
 import { Chat } from './assistant-chat'
 import React, { useRef, useState } from 'react'
 import { gql, useQuery } from '@keystone-6/core/admin-ui/apollo'
@@ -218,7 +219,7 @@ function Panel({ item, values, modes, dirty, saving, change }: Props) {
         onClick={open}
         aria-haspopup="dialog"
       >
-        編輯助手
+        <AssistantLabel />
       </button>
       <dialog
         ref={dialog}
@@ -232,7 +233,7 @@ function Panel({ item, values, modes, dirty, saving, change }: Props) {
       >
         <header>
           <strong id="assistant-label">
-            {confirmation ? '確認' + action : '編輯助手'}
+            {confirmation ? '確認' + action : <AssistantLabel />}
           </strong>
           <button
             type="button"

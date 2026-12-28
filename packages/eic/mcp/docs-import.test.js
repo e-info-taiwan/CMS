@@ -177,7 +177,24 @@ test('inline images split text in place, deduplicate uploads and preserve styled
     JSON.stringify(customFields.draftConverter.convertToApiData(raw).toJS())
   ).toContain('圖說：出處')
 })
+test('accepts Google Docs inline content on docs-images-rt without forwarding credentials', async () => {
+  const contentUri =
+    'https://docs.google.com/docs-images-rt/sample-image=w720?key=temporary'
+  const doc = await importDocs([tab([para([inline])], contentUri)], '測試')
+  expect(doc.uploads).toHaveLength(1)
+  expect(global.fetch).toHaveBeenCalledWith(
+    contentUri,
+    expect.objectContaining({ redirect: 'error', credentials: 'omit' })
+  )
+  expect(JSON.stringify(doc)).not.toContain('temporary')
+})
 test.each([
+  'https://docs.google.com/other/sample-image?key=temporary',
+  'https://docs.google.com/docs-images-rt/',
+  'https://docs.google.com.evil.test/docs-images-rt/sample-image',
+  'https://docs.google.com/docs-images-rt/../redirect',
+  'https://docs.google.com:8080/docs-images-rt/test',
+  'http://docs.google.com/docs-images-rt/test',
   'https://googleusercontent.com.evil.test/file',
   'http://lh3.googleusercontent.com/file',
   'https://127.0.0.1/image',
