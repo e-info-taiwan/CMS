@@ -209,7 +209,9 @@ export async function executeSubmission(
     })
     const scanned = rows.slice(0, 1000)
     const text = normalize(
-      `${post.title || ''}\n${plain(post.brief)}\n${plain(post.content)}`
+      draft
+        ? [draft.title, draft.brief, draft.content].join('\n')
+        : `${post.title || ''}\n${plain(post.brief)}\n${plain(post.content)}`
     )
     const items = scanned
       .flatMap((tag) => {

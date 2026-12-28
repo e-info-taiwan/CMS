@@ -40,7 +40,13 @@ export const panelCss = `
 .eic-assist .thread {flex:1;padding:12px 0}
 .eic-assist .welcome {padding:clamp(12px,12vh,110px) 4px 16px}
 .eic-assist .welcome h2 {font-size:24px}
-.eic-assist .example {border-left:3px solid #5c9f94;padding:0 12px;color:#47646a}
+.eic-assist .welcome .actions {justify-content:flex-start;margin-top:16px}
+.eic-assist .chat-tools {margin:0;border:0;padding:0}
+.eic-assist .agent-answer {white-space:pre-wrap}
+.eic-assist .sources {padding-left:22px;font-size:14px}
+.eic-assist .sources li {margin-bottom:10px}
+.eic-assist .sources a {color:#08675d;text-underline-offset:3px}
+.eic-assist .sources small {margin:0}
 .eic-assist .mine {width:fit-content;max-width:85%;margin:14px 0 18px auto;background:#eaf2f2;border-radius:20px 20px 4px;padding:10px 15px}
 .eic-assist .composer {position:sticky;bottom:0;background:white;padding:10px 0 12px;box-shadow:0 -8px 12px white}
 .eic-assist .composer .actions {justify-content:flex-start}

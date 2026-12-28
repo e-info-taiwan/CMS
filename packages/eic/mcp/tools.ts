@@ -72,6 +72,7 @@ const schemas = {
       state: z
         .enum(['draft', 'published', 'scheduled', 'archived', 'invisible'])
         .optional(),
+      order: z.enum(['id_asc', 'publishTime_desc']).optional(),
       from: z.string().datetime().optional(),
       to: z.string().datetime().optional(),
       ...page,
@@ -130,7 +131,7 @@ const descriptors = [
   {
     name: 'search_posts',
     description:
-      '以標題關鍵字查詢可讀文章；editor/contributor 僅查自己建立的文章。以 ID 遞增分頁。',
+      '以標題關鍵字查詢可讀文章；editor/contributor 僅查自己建立的文章。預設 ID 遞增。最新已發布文章使用 state=published、order=publishTime_desc，按發布時間及 ID 降冪。',
   },
   {
     name: 'get_post',
@@ -584,15 +585,36 @@ export async function executeTool(
         ...bindingBase,
         q: input.q,
         state: input.state,
+        order: input.order,
         from: input.from,
         to: input.to,
       })
     )
-    const position = cursorDecode(secret, input.cursor, binding)
+    const newest = input.order === 'publishTime_desc'
+    const boundary = []
+    if (!newest) {
+      boundary.push({
+        id: { gt: String(cursorDecode(secret, input.cursor, binding)) },
+      })
+    } else if (input.cursor) {
+      const after = z
+        .object({ id, publishTime: z.string().datetime() })
+        .safeParse(readCursor(secret, input.cursor, binding))
+      if (!after.success) throw new ToolError('INVALID_CURSOR')
+      boundary.push({
+        OR: [
+          { publishTime: { lt: after.data.publishTime } },
+          {
+            publishTime: { equals: after.data.publishTime },
+            id: { lt: after.data.id },
+          },
+        ],
+      })
+    }
     const where = {
       AND: [
         postAccess(identity),
-        { id: { gt: String(position) } },
+        ...boundary,
         ...(input.q
           ? [{ title: { contains: input.q, mode: 'insensitive' } }]
           : []),
@@ -612,7 +634,9 @@ export async function executeTool(
     const rows = await context.query.Post.findMany({
       where,
       take: input.pageSize + 1,
-      orderBy: [{ id: 'asc' }],
+      orderBy: newest
+        ? [{ publishTime: 'desc' }, { id: 'desc' }]
+        : [{ id: 'asc' }],
       query: 'id title state publishTime brief',
     })
     const items = rows.slice(0, input.pageSize).map((row) => ({
@@ -622,14 +646,24 @@ export async function executeTool(
       publishTime: row.publishTime,
       summary: plainText(row.brief).slice(0, 250),
     }))
+    const last = items[items.length - 1]
     return {
       items,
       nextCursor:
         rows.length > input.pageSize
-          ? cursorEncode(secret, {
-              binding,
-              position: Number(items[items.length - 1].id),
-            })
+          ? cursorEncode(
+              secret,
+              newest
+                ? {
+                    binding,
+                    id: String(last.id),
+                    publishTime: last.publishTime,
+                  }
+                : {
+                    binding,
+                    position: Number(last.id),
+                  }
+            )
           : null,
     }
   }
@@ -665,6 +699,40 @@ export async function executeTool(
   }
 }
 
+export function toolDefinitions(include: (name: string) => boolean) {
+  return descriptors
+    .filter((t) => include(t.name))
+    .map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: {
+        ...zodToJsonSchema(
+          schemas[t.name as ToolName] as unknown as Parameters<
+            typeof zodToJsonSchema
+          >[0],
+          {
+            target: 'jsonSchema7',
+            $refStrategy: 'none',
+          }
+        ),
+        type: 'object' as const,
+      },
+      annotations: {
+        readOnlyHint: !(
+          Object.prototype.hasOwnProperty.call(postSchemas, t.name) ||
+          editorialWrite(t.name)
+        ),
+        destructiveHint: t.name.startsWith('update_') || publishingTool(t.name),
+        idempotentHint: true,
+        openWorldHint: Object.prototype.hasOwnProperty.call(aiSchemas, t.name),
+      },
+      securitySchemes: [{ type: 'oauth2', scopes: scopesFor(t.name) }],
+      _meta: {
+        securitySchemes: [{ type: 'oauth2', scopes: scopesFor(t.name) }],
+      },
+    }))
+}
+
 export function createMcpServer(
   context: KeystoneContext,
   identity: Identity,
@@ -676,41 +744,7 @@ export function createMcpServer(
     { capabilities: { tools: {} } }
   )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: descriptors
-      .filter((t) => toolVisible(t.name, identity, runtime))
-      .map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: {
-          ...zodToJsonSchema(
-            schemas[t.name as ToolName] as unknown as Parameters<
-              typeof zodToJsonSchema
-            >[0],
-            {
-              target: 'jsonSchema7',
-              $refStrategy: 'none',
-            }
-          ),
-          type: 'object' as const,
-        },
-        annotations: {
-          readOnlyHint: !(
-            Object.prototype.hasOwnProperty.call(postSchemas, t.name) ||
-            editorialWrite(t.name)
-          ),
-          destructiveHint:
-            t.name.startsWith('update_') || publishingTool(t.name),
-          idempotentHint: true,
-          openWorldHint: Object.prototype.hasOwnProperty.call(
-            aiSchemas,
-            t.name
-          ),
-        },
-        securitySchemes: [{ type: 'oauth2', scopes: scopesFor(t.name) }],
-        _meta: {
-          securitySchemes: [{ type: 'oauth2', scopes: scopesFor(t.name) }],
-        },
-      })),
+    tools: toolDefinitions((name) => toolVisible(name, identity, runtime)),
   }))
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const start = Date.now(),

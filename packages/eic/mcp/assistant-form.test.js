@@ -54,3 +54,71 @@ test.each(['tags', 'related'])(
     expect(original).toHaveLength(1)
   }
 )
+
+test('previews a hero image without mutating the initial relationship', () => {
+  const previous = { id: '5', label: '原照片' }
+  const heroImage = field({
+    kind: 'one',
+    value: previous,
+    initialValue: previous,
+    id: '123',
+  })
+  const next = { id: '6', label: '新照片' }
+  const diff = proposal({ ...form, heroImage }, { kind: 'hero', items: [next] })
+  expect(diff).toMatchObject({
+    path: 'heroImage',
+    before: '原照片 #5',
+    after: '新照片 #6',
+  })
+  expect(diff.next()).toEqual({
+    kind: 'one',
+    value: next,
+    initialValue: previous,
+    id: '123',
+  })
+  expect(heroImage.value.value).toEqual(previous)
+})
+
+test('free text uses the agent without a post; signed previews and Google links stay on compose', () => {
+  const { chatRequest } = require('../lists/views/post/assistant-request')
+  const instruction = '目前最新已經發表的文章是那篇'
+  expect(chatRequest(instruction, [])).toEqual({
+    action: 'agent',
+    instruction,
+    history: [],
+  })
+  expect(
+    chatRequest(
+      '用 https://docs.google.com/document/d/example/edit 建立草稿',
+      []
+    ).action
+  ).toBe('compose')
+  const ticket = { mac: 'signed' }
+  expect(chatRequest('換標題', [], ticket)).toEqual({
+    action: 'compose',
+    instruction: '換標題',
+    ticket,
+  })
+  const history = [
+    { message: 'https://docs.google.com/document/d/example/edit' },
+    {
+      message: '查圖',
+      answer: '找到圖片',
+      references: [
+        {
+          kind: 'photo',
+          id: '9',
+          label: '原圖',
+          url: 'https://example.org/test',
+        },
+      ],
+    },
+  ]
+  expect(chatRequest('把它設為首圖', history).history).toEqual([
+    {
+      question: '查圖',
+      answer: '找到圖片',
+      references: [{ kind: 'photo', id: '9' }],
+    },
+  ])
+})

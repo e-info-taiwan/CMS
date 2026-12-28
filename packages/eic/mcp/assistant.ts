@@ -1,3 +1,4 @@
+import { agentRequest, askAgent } from './agent'
 import { compose, composeRequest, createRequest } from './compose'
 import express from 'express'
 import { driveQuery, readDrive } from '../services/drive-reader'
@@ -14,6 +15,7 @@ import { executeTool, toolVisible, ToolRuntime } from './tools'
 
 const base = z.object({ postId: itemId }).strict()
 const request = z.discriminatedUnion('action', [
+  agentRequest,
   composeRequest,
   createRequest,
   base.extend({ action: z.literal('status') }),
@@ -101,7 +103,13 @@ export function registerAssistant(
             if (!available(name)) throw new ToolError('FEATURE_DISABLED')
             return executeTool(name, args, context, identity, config.secret, {
               ...runtime,
-              editorDraft: input.action === 'suggest' ? input.draft : undefined,
+              editorDraft:
+                input.action === 'suggest' ||
+                (input.action === 'agent' &&
+                  postId &&
+                  (args as { postId?: string })?.postId === postId)
+                  ? input.draft
+                  : undefined,
             })
           }
           return { post, user, available, run, identity }
@@ -115,6 +123,26 @@ export function registerAssistant(
         )
           throw new ToolError('RATE_LIMITED')
         const { post, user, available, run } = await authorize()
+        if (input.action === 'agent') {
+          if (Boolean(input.postId) !== Boolean(input.draft))
+            throw new ToolError('INVALID_ARGUMENTS')
+          if (!available('assist_post')) throw new ToolError('FEATURE_DISABLED')
+          if (!(await store.rate('rate:tool:ai:' + hash(user.id), 10, 900)))
+            throw new ToolError('RATE_LIMITED')
+          const fresh = async () => {
+            const current = await authorize()
+            if (
+              current.user.role !== user.role ||
+              !current.available('assist_post')
+            )
+              throw new ToolError('FORBIDDEN')
+            return current
+          }
+          res.json(
+            await askAgent(input, { role: user.role, available, run }, fresh)
+          )
+          return
+        }
         if (input.action === 'compose' || input.action === 'create') {
           const { driveToken, startDrive } = await import(
             '../services/drive-auth'

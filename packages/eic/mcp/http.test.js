@@ -1326,6 +1326,191 @@ describe('CMS editor assistant', () => {
         headers: { ...headers, ...extra },
       })
   })
+  describe('Gemini function calling', () => {
+    const env = require('../environment-variables').default
+    const { GoogleGenAI } = require('@google/genai')
+    const ask = {
+      postId: undefined,
+      action: 'agent',
+      instruction: '目前最新已經發表的文章是那篇',
+    }
+    const call = (name, args = {}) => ({
+      candidates: [
+        {
+          content: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: { id: 'c1', name, args },
+                thoughtSignature: 'opaque',
+              },
+            ],
+          },
+        },
+      ],
+    })
+    let generateContent, old
+    beforeEach(() => {
+      old = env.ai
+      env.ai = { gemini: { apiKey: 'test', model: 'test' } }
+      generateContent = jest.fn()
+      GoogleGenAI.mockImplementation(() => ({ models: { generateContent } }))
+    })
+    afterEach(() => {
+      env.ai = old
+    })
+    test('homepage latest question dispatches an ACL-filtered search, passes Gemini the response and returns a source', async () => {
+      const row = {
+        id: '9',
+        title: '最新一篇',
+        state: 'published',
+        publishTime: '2025-05-20T01:00:00.000Z',
+      }
+      f.context.query.Post.findMany.mockResolvedValue([row])
+      generateContent
+        .mockResolvedValueOnce(call('search_posts', { pageSize: 1 }))
+        .mockResolvedValueOnce({ text: '最新一篇' })
+      const result = await send(ask)
+      expect(result.json).toEqual({
+        answer: row.title,
+        references: [
+          { kind: 'post', id: '9', label: row.title, date: row.publishTime },
+        ],
+      })
+      const options = f.context.query.Post.findMany.mock.calls[0][0]
+      expect(options.orderBy).toEqual([{ publishTime: 'desc' }, { id: 'desc' }])
+      expect(options.where.AND).toEqual(
+        expect.arrayContaining([
+          { createdBy: { id: { equals: '1' } } },
+          { state: { equals: 'published' } },
+          { publishTime: { lte: expect.any(String) } },
+        ])
+      )
+      expect(options.take).toBe(2)
+      const tools =
+        generateContent.mock.calls[0][0].config.tools[0].functionDeclarations
+      expect(tools.map((t) => t.name)).toEqual(
+        expect.arrayContaining([
+          'search_posts',
+          'get_post',
+          'search_photos',
+          'get_current_user',
+          'get_editorial_item',
+        ])
+      )
+      expect(
+        tools.some((t) =>
+          /publish|schedule|update|upload|create|propose_edit/.test(t.name)
+        )
+      ).toBe(false)
+      const contents = generateContent.mock.calls[1][0].contents
+      expect(contents[1].parts[0].thoughtSignature).toBe('opaque')
+      expect(contents[2].parts[0].functionResponse).toMatchObject({
+        name: 'search_posts',
+        id: 'c1',
+        response: { items: [row] },
+      })
+      expect(runner).not.toHaveBeenCalled()
+    })
+    test('uses prior photo IDs, verifies the real photo, and only proposes a form change', async () => {
+      f.context.query.Photo = {
+        findOne: jest.fn(async () => ({ id: '9', name: '圖片九' })),
+      }
+      generateContent.mockResolvedValueOnce(
+        call('propose_edit', { kind: 'hero', ids: ['9'] })
+      )
+      const history = [
+        {
+          question: '最新兩張圖',
+          answer: '兩張圖',
+          references: [
+            { kind: 'photo', id: '10' },
+            { kind: 'photo', id: '9' },
+          ],
+        },
+      ]
+      const result = await send({
+        action: 'agent',
+        instruction: '第二張改成首圖',
+        draft,
+        history,
+      })
+      expect(result.json.suggestion).toEqual({
+        kind: 'hero',
+        items: [{ id: '9', label: '圖片九' }],
+      })
+      expect(
+        JSON.parse(generateContent.mock.calls[0][0].contents[0].parts[0].text)
+      ).toMatchObject({ history, current: { ...draft, postId: '8' } })
+      expect(f.context.query.Photo.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: '9' } })
+      )
+      expect(runner).not.toHaveBeenCalled()
+    })
+    test('only uses the active form when a tool reads that exact post', async () => {
+      f.context.query.Tag = {
+        findMany: async () => [{ id: '71', name: '未儲存' }],
+      }
+      generateContent
+        .mockResolvedValueOnce(call('match_post_tags', { postId: '8' }))
+        .mockResolvedValueOnce(call('match_post_tags', { postId: '9' }))
+        .mockResolvedValueOnce({ text: '查詢完成' })
+      const result = await send({
+        action: 'agent',
+        instruction: '比對兩篇的標籤',
+        draft,
+      })
+      expect(result.json.answer).toBe('查詢完成')
+      const parts = generateContent.mock.calls[2][0].contents
+      expect(parts[2].parts[0].functionResponse.response.items[0].id).toBe('71')
+      expect(parts[4].parts[0].functionResponse.response.items).toEqual([])
+    })
+    test('supports multiple tool rounds and fresh user permissions', async () => {
+      generateContent
+        .mockResolvedValueOnce(call('get_current_user'))
+        .mockResolvedValueOnce(call('search_posts', { q: '河川' }))
+        .mockResolvedValueOnce({ text: '查詢完成' })
+      expect((await send(ask)).json.answer).toBe('查詢完成')
+      expect(
+        generateContent.mock.calls[2][0].contents[2].parts[0].functionResponse
+          .response.role
+      ).toBe('editor')
+      expect(
+        f.context.query.Post.findMany.mock.calls[0][0].where.AND
+      ).toContainEqual({ title: { contains: '河川', mode: 'insensitive' } })
+    })
+    test.each([
+      'publish_post',
+      'schedule_post',
+      'update_post',
+      'create_post_draft',
+      'upload_photo',
+      'propose_edit',
+      'unknown',
+    ])('cannot execute %s on model instruction', async (name) => {
+      generateContent.mockResolvedValueOnce(call(name))
+      expect((await send(ask)).status).toBe(403)
+      expect(runner).not.toHaveBeenCalled()
+    })
+    test('reauthorizes between model turns, even if the model requests a previously visible tool', async () => {
+      generateContent.mockImplementationOnce(async () => {
+        f.user.role = 'contributor'
+        return call('search_posts')
+      })
+      expect((await send(ask)).status).toBe(403)
+      expect(f.context.query.Post.findMany).not.toHaveBeenCalled()
+    })
+    test('rejects a loop, disabled AI, and a draft without a bound post', async () => {
+      expect((await send({ ...ask, draft })).json.error).toBe(
+        'INVALID_ARGUMENTS'
+      )
+      generateContent.mockResolvedValue(call('get_current_user'))
+      expect((await send(ask)).json.error).toBe('AGENT_LIMIT')
+      expect(generateContent).toHaveBeenCalledTimes(5)
+      env.ai.gemini.apiKey = ''
+      expect((await send(ask)).json.error).toBe('FEATURE_DISABLED')
+    })
+  })
   test('requires a same-origin Google session and rechecks current access', async () => {
     expect((await send({ action: 'status' })).json.publish).toBe(true)
     expect(

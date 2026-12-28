@@ -53,7 +53,6 @@ const labels = {
   tags: '建議標籤',
   related: '推薦相關文章',
   summary: '產生摘要',
-  command: '送出指令',
 }
 const states: Record<string, string> = {
   draft: '草稿',
@@ -139,13 +138,12 @@ function Panel({ item, values, modes, dirty, saving, change }: Props) {
       }
     })
   }
-  function suggest(kind: keyof typeof labels, instruction = '') {
+  function suggest(kind: keyof typeof labels) {
     void perform('正在取得建議', async () => {
       setReview(undefined)
       const result = await request<Suggestion>(postId, {
         action: 'suggest',
         kind,
-        instruction: kind === 'command' ? instruction.trim() : '',
         draft: snapshot(values),
       })
       if (latest.current !== values) throw Error(changed)
@@ -315,7 +313,17 @@ function Panel({ item, values, modes, dirty, saving, change }: Props) {
                     setError('')
                     setNotice('')
                   }}
-                  onCommand={(text) => suggest('command', text)}
+                  values={values}
+                  onReview={(result) => {
+                    if (latest.current !== values) {
+                      setError(changed)
+                      return
+                    }
+                    setSelected(
+                      proposal(values, result)?.options.map((x) => x.id) || []
+                    )
+                    setReview({ source: values, result })
+                  }}
                   tools={
                     <>
                       <div className="actions">
@@ -394,6 +402,8 @@ function Panel({ item, values, modes, dirty, saving, change }: Props) {
                                 ? '前言'
                                 : result?.kind === 'tags'
                                 ? '標籤'
+                                : result?.kind === 'hero'
+                                ? '首圖'
                                 : '相關文章'}
                             </h3>
                             <small>目前內容</small>

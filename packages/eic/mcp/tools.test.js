@@ -252,3 +252,33 @@ describe('search_photos', () => {
     expect(findMany).toHaveBeenCalledTimes(1)
   })
 })
+
+test('publication order uses a signed time and ID cursor and keeps legacy ID sorting', async () => {
+  const publishTime = '2025-01-02T03:04:05.000Z'
+  const findMany = jest.fn(async () => [
+    { id: '15', publishTime },
+    { id: '9', publishTime },
+  ])
+  const search = (args) =>
+    executeTool(
+      'search_posts',
+      args,
+      { query: { Post: { findMany } } },
+      identity,
+      config.secret
+    )
+  const args = { order: 'publishTime_desc', state: 'published', pageSize: 1 }
+  const { nextCursor } = await search(args)
+  await search({ ...args, cursor: nextCursor })
+  expect(findMany.mock.calls[1][0].where.AND).toContainEqual({
+    OR: [
+      { publishTime: { lt: publishTime } },
+      { publishTime: { equals: publishTime }, id: { lt: '15' } },
+    ],
+  })
+  await expect(
+    search({ ...args, cursor: nextCursor, order: 'id_asc' })
+  ).rejects.toThrow('INVALID_CURSOR')
+  await search({})
+  expect(findMany.mock.calls[2][0].orderBy).toEqual([{ id: 'asc' }])
+})

@@ -1,3 +1,6 @@
+import { chatRequest, Turn } from './assistant-request'
+import { snapshot, FormValues, Suggestion } from './assistant-form'
+import type { Reference } from '../../../mcp/agent'
 import { AssistantLabel } from './assistant-label'
 import { DocsPreview } from './docs-preview'
 import type { RichBlock } from '../../../mcp/content'
@@ -17,12 +20,27 @@ type Preview = {
   warnings: string[]
   ai: boolean
 }
-type Reply = Preview | { authorizationUrl: string } | { id: string }
-type Turn = { message: string; answer?: string; id?: string }
+type AgentReply = {
+  answer?: string
+  suggestion?: Suggestion
+  references: Reference[]
+}
+type Reply =
+  | AgentReply
+  | Preview
+  | { authorizationUrl: string }
+  | { id: string }
 type Payload = Record<string, unknown>
 const errors: Record<string, string> = {
   GOOGLE_REQUIRED: '請先使用 Google 登入 CMS。',
-  FORBIDDEN: '目前帳號無權建立這篇草稿。',
+  FORBIDDEN: '目前帳號無權執行這項操作。',
+  NOT_FOUND: '找不到這筆資料，或你沒有讀取權限。',
+  AGENT_LIMIT: '查詢超出單次限制，請減少筆數或分開詢問。',
+  INVALID_ARGUMENTS: '無法解析指令或文章過長，請縮小範圍再試。',
+  UPSTREAM_ERROR: '模型沒有傳回有效答案，請稍後再試。',
+  AGENT_ERROR: '無法取得回答，請確認連線或重新載入文章。',
+  ASSISTANT_ERROR: '助手暫時無法完成操作，請稍後重試。',
+  BUSY: '上一項操作仍在執行，請稍後再試。',
   FEATURE_DISABLED: '請確認 CMS 已啟用 MCP 寫入、圖片上傳或 AI 編輯功能。',
   DRIVE_CONFIG: '請管理員檢查 Google OAuth 設定。',
   DRIVE_DENIED: '無法讀取來源，請確認登入帳號有權限且可下載檔案。',
@@ -42,7 +60,8 @@ const errors: Record<string, string> = {
 }
 export function Chat({
   postId,
-  onCommand,
+  values,
+  onReview,
   disabled,
   feedback,
   children,
@@ -50,7 +69,8 @@ export function Chat({
   clear,
 }: {
   postId?: string
-  onCommand?: (text: string) => void
+  values?: FormValues
+  onReview?: (result: Suggestion) => void
   disabled?: boolean
   feedback?: React.ReactNode
   children?: React.ReactNode
@@ -72,14 +92,25 @@ export function Chat({
   async function send(body: Payload) {
     const creating = body.action === 'create'
     setRetry(undefined)
-    setBusy(creating ? '正在建立草稿' : '正在讀取來源、整理草稿')
+    setBusy(
+      creating
+        ? '正在建立草稿'
+        : body.action === 'agent'
+        ? '正在查詢與整理回答'
+        : '正在讀取來源、整理草稿'
+    )
     setError('')
     setAuth(undefined)
     try {
       const response = await fetch('/api/editor-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...body, postId }),
+        body: JSON.stringify({
+          ...body,
+          postId,
+          draft:
+            body.action === 'agent' && values ? snapshot(values) : undefined,
+        }),
         signal: AbortSignal.timeout(115000),
       })
       const result = await response.json()
@@ -89,7 +120,26 @@ export function Chat({
         return
       }
       const reply: Reply = result
-      if ('authorizationUrl' in reply)
+      if ('references' in reply) {
+        if (reply.suggestion) onReview?.(reply.suggestion)
+        const answer =
+          reply.answer ||
+          reply.suggestion?.text ||
+          reply.suggestion?.items?.map((i) => i.label).join('、')
+        setHistory((h) =>
+          h.map((turn, i) =>
+            i === h.length - 1
+              ? {
+                  ...turn,
+                  answer: reply.suggestion
+                    ? '修改建議（尚未套用）' + (answer || '')
+                    : answer,
+                  references: reply.references,
+                }
+              : turn
+          )
+        )
+      } else if ('authorizationUrl' in reply)
         setAuth({ url: reply.authorizationUrl, body })
       else if ('id' in reply) {
         setHistory((h) => [
@@ -104,7 +154,7 @@ export function Chat({
       } else setPreview(reply)
     } catch {
       if (creating) setRetry(body)
-      setError('FAILED')
+      setError(body.action === 'agent' ? 'AGENT_ERROR' : 'FAILED')
     } finally {
       setBusy('')
       input.current?.focus()
@@ -113,10 +163,6 @@ export function Chat({
   function submit() {
     const instruction = text.trim()
     if (!instruction || disabled || busy || auth) return
-    const compose =
-      preview ||
-      !postId ||
-      /https?:\/\/(docs|drive)\.google\.com\//i.test(instruction)
     setHistory((h) => [
       ...h,
       ...(preview
@@ -132,9 +178,7 @@ export function Chat({
     setText('')
     setError('')
     clear?.()
-    if (compose)
-      void send({ action: 'compose', instruction, ticket: preview?.ticket })
-    else onCommand?.(instruction)
+    void send(chatRequest(instruction, history, preview?.ticket))
   }
   const article = preview?.ticket.plan.article
   return (
@@ -142,12 +186,27 @@ export function Chat({
       <div className="thread" aria-live="polite">
         {!history.length && !children && (
           <div className="welcome">
-            <h2>今天想寫什麼？</h2>
-            <p>貼上文件和圖片連結，我會先整理成一篇新草稿。</p>
-            <p className="example">
-              幫我用 Google Docs［文件網址］的內容建立一篇草稿，圖片使用［Drive
-              圖片網址］。
-            </p>
+            <h2>今天想查什麼？</h2>
+            <p>可以查文章、找圖片，或貼上 Google Docs 連結建立草稿。</p>
+            <div className="actions">
+              {[
+                '最新發表的文章是哪篇？',
+                '最近上傳的十張圖片',
+                '我有哪些權限？',
+              ].map((q) => (
+                <button
+                  type="button"
+                  key={q}
+                  disabled={!!disabled}
+                  onClick={() => {
+                    setText(q)
+                    input.current?.focus()
+                  }}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {history.map((turn, i) => (
@@ -161,7 +220,44 @@ export function Chat({
                 </a>
               </p>
             ) : (
-              turn.answer && <small>{turn.answer}</small>
+              turn.answer && <p className="agent-answer">{turn.answer}</p>
+            )}
+            {!!turn.references?.length && (
+              <ol className="sources">
+                {turn.references.map((ref) => (
+                  <li key={ref.kind + ref.id}>
+                    <a
+                      href={
+                        '/' +
+                        (ref.kind === 'photo'
+                          ? 'photos'
+                          : ref.kind === 'post'
+                          ? 'posts'
+                          : 'tags') +
+                        '/' +
+                        ref.id
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {ref.label} #{ref.id}
+                    </a>
+                    {ref.date && (
+                      <small>
+                        {new Date(ref.date).toLocaleString('zh-TW', {
+                          timeZone: 'Asia/Taipei',
+                          hour12: false,
+                        })}
+                      </small>
+                    )}
+                    {ref.url && (
+                      <a href={ref.url} target="_blank" rel="noreferrer">
+                        查看原圖 ↗
+                      </a>
+                    )}
+                  </li>
+                ))}
+              </ol>
             )}
           </div>
         ))}
@@ -283,7 +379,11 @@ export function Chat({
         <div ref={bottom} />
       </div>
       <div className="composer">
-        {!preview && !auth && !busy && tools}
+        {tools && !preview && !auth && (
+          <fieldset className="chat-tools" disabled={!!busy}>
+            {tools}
+          </fieldset>
+        )}
         <div className="prompt">
           <textarea
             ref={input}
@@ -291,9 +391,7 @@ export function Chat({
             aria-label="傳訊息給編輯助手"
             maxLength={preview || !postId ? 3000 : 1500}
             placeholder={
-              preview
-                ? '想調整哪裡？'
-                : '輸入指令，或貼上 Google 文件與圖片連結'
+              preview ? '想調整哪裡？' : '詢問 CMS、輸入編輯指令或貼上文件連結'
             }
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -319,9 +417,7 @@ export function Chat({
             ↑
           </button>
         </div>
-        <small>
-          AI 會將文章或指定文件文字送至 Gemini。請核對內容與圖片授權。
-        </small>
+        <small>對話、文章及查詢結果會送至 Gemini。請核對內容與圖片授權。</small>
       </div>
     </>
   )

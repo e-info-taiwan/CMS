@@ -8,11 +8,12 @@ export type FormValues = {
   title: Field<Title>
   brief: Field<EditorState>
   content: Field<EditorState>
+  heroImage: Field<{ kind: 'one'; value: Choice | null }>
   tags: Field<Many>
   relatedPosts: Field<Many>
 }
 export type Suggestion = {
-  kind: 'title' | 'summary' | 'tags' | 'related' | 'answer'
+  kind: 'title' | 'summary' | 'tags' | 'related' | 'hero' | 'answer'
   text?: string
   items?: Choice[]
   newTags?: string[]
@@ -22,6 +23,7 @@ export const paths = {
   summary: 'brief',
   tags: 'tags',
   related: 'relatedPosts',
+  hero: 'heroImage',
 } as const
 
 function read<T>(field: Field<T>) {
@@ -41,6 +43,20 @@ export function proposal(values: FormValues, suggestion: Suggestion) {
   const { kind, text = '', items = [] } = suggestion
   if (kind === 'answer') return null
   const path = paths[kind]
+  if (kind === 'hero') {
+    const current = read(values.heroImage)
+    const photo = items[0]
+    if (!photo || current.kind !== 'one') throw Error('無法取得首圖欄位。')
+    return {
+      path,
+      before: current.value
+        ? current.value.label + ' #' + current.value.id
+        : '',
+      after: photo.label + ' #' + photo.id,
+      options: [],
+      next: () => ({ ...current, value: photo }),
+    }
+  }
   if (kind === 'title') {
     const current = read(values.title)
     return {
