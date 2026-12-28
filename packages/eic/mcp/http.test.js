@@ -1011,6 +1011,18 @@ test('HTTP/2 proxy preserves incoming authority only for enabled MCP routes', ()
       options
     )
     expect(options.headers.host).toBe('cms.example.org')
+    const assistant = { headers: { host: 'localhost:3000' } }
+    proxyHeaders(
+      {
+        url: '/api/editor-assistant',
+        headers: {
+          ':authority': 'cms.example.org',
+          'x-forwarded-host': 'evil.example',
+        },
+      },
+      assistant
+    )
+    expect(assistant.headers.host).toBe('cms.example.org')
     const other = { headers: {} }
     proxyHeaders(
       { url: '/api/graphql', headers: { host: 'cms.example.org' } },

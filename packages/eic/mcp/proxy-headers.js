@@ -5,6 +5,7 @@ module.exports = function mcpProxyHeaders(req, options) {
   if (process.env.MCP_ENABLED !== 'true') return
   const path = (req.url || '').split('?')[0]
   const prefixes = [
+    '/api/editor-assistant',
     '/mcp',
     '/mcp-auth',
     '/mcp-connections',
