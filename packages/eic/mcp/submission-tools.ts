@@ -97,7 +97,19 @@ export async function executeSubmission(
     const text =
       input.contentText ??
       (input.contentBlocks || [])
-        .map((b) => ('text' in b ? b.text : ''))
+        .map((b) =>
+          'text' in b
+            ? b.text
+            : b.type === 'table'
+            ? b.rows
+                .map((row) =>
+                  row
+                    .map((cell) => cell.map((p) => p.text).join('\n'))
+                    .join('\t')
+                )
+                .join('\n')
+            : ''
+        )
         .join('\n')
     const warnings = []
     if (!text.trim()) warnings.push('內文沒有文字。')

@@ -50,6 +50,10 @@ export const panelCss = `
 .eic-assist .composer>small {margin:7px 0 0;font-size:12px}
 .eic-assist summary {cursor:pointer;padding:9px 0;color:#126359;font-size:14px}
 .eic-assist .extras[open] {max-height:42vh;overflow:auto}
+.eic-assist .draft figure {margin:18px 0}
+.eic-assist .draft figcaption {font-size:14px;color:#47646a;white-space:pre-wrap}
+.eic-assist .draft .sheet td {min-width:7em;padding:8px}
+.eic-assist .draft .sheet p {margin:0}
 .eic-assist .draft img {width:100%;max-height:260px;object-fit:contain;border-radius:12px;background:#f4f7f7}
 .eic-assist .thread {scroll-margin-bottom:220px}
 .eic-assist .thread>div:last-child {scroll-margin-bottom:220px}

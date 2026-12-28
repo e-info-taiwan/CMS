@@ -1,3 +1,5 @@
+import { DocsPreview } from './docs-preview'
+import type { RichBlock } from '../../../mcp/content'
 import React, { useEffect, useRef, useState } from 'react'
 
 import { panelCss } from './assistant-style'
@@ -9,6 +11,9 @@ type Preview = {
   source: string
   image?: string
   imageName?: string
+  blocks: RichBlock[]
+  images: string[]
+  warnings: string[]
   ai: boolean
 }
 type Reply = Preview | { authorizationUrl: string } | { id: string }
@@ -23,6 +28,10 @@ const errors: Record<string, string> = {
   DRIVE_LARGE: '來源檔案太大，請縮小後重試。',
   INVALID_LINK:
     '請貼上一份 Google 文件連結，搭配至多一張 Drive 圖片的分享連結。請勿使用資料夾連結。',
+  DOC_IMAGE:
+    '有內嵌圖片無法下載或格式不支援。請確認為 5 MB 以內的 JPEG、PNG 或 WebP，再重新預覽。',
+  DOC_LIMIT:
+    '文件超出格式或容量限制。請分篇匯入，每篇最多 20 張不同的內嵌圖片，合計 16 MB。',
   DOC_REQUIRED: '請提供一份有文字、可下載的 Google Docs 文件連結。',
   DOC_LONG: '文件超過 5 萬字，請先分篇。',
   INVALID_IMAGE: '請使用可下載的 JPEG、PNG 或 WebP 圖檔，大小上限 5 MB。',
@@ -168,13 +177,28 @@ export function Chat({
               </>
             )}
             {article.briefText && <p>{article.briefText}</p>}
+            {preview.warnings?.map((w) => (
+              <p key={w} role="alert">
+                {w}
+              </p>
+            ))}
+            {!!preview.images?.length && (
+              <small>
+                建立草稿時會將 {preview.images.length}{' '}
+                張內嵌圖片匯入圖庫。請核對圖片位置和圖說。
+              </small>
+            )}
             <details>
               <summary>查看內文（{article.contentText.length} 字）</summary>
-              <p>{article.contentText}</p>
+              {preview.blocks ? (
+                <DocsPreview blocks={preview.blocks} images={preview.images} />
+              ) : (
+                <p>{article.contentText}</p>
+              )}
             </details>
             <small>
               {preview.ai
-                ? '可接著說「標題短一點」或貼連結換圖。'
+                ? '保留文件內文與格式。可調整標題、前言或更換首圖。'
                 : '已保留原文，AI 改寫尚未啟用。'}
               確認後會另建草稿，不會發布。
             </small>

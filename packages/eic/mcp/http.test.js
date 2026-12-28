@@ -1354,7 +1354,15 @@ describe('CMS editor assistant', () => {
     let text = '原文第一段\n第二段'
     reader.mockImplementation(async (token, { id }) =>
       id === 'abc'
-        ? { item: { kind: 'doc', name: '採訪稿' }, text }
+        ? {
+            item: { kind: 'doc', name: '採訪稿' },
+            text,
+            imported: {
+              blocks: [{ type: 'paragraph', text }],
+              uploads: [],
+              warnings: [],
+            },
+          }
         : { image, item: { kind: 'image', name: '風景' } }
     )
     const instruction =
@@ -1444,6 +1452,128 @@ describe('CMS editor assistant', () => {
       'INVALID_LINK'
     )
     expect(runner).not.toHaveBeenCalled()
+  })
+  test('imports Docs into a new post with CMS image IDs, and checks styles and bytes again before writing', async () => {
+    const { driveToken } = require('../services/drive-auth')
+    driveToken.mockResolvedValue('personal')
+    const original = global.fetch
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+      'base64'
+    )
+    let bold = true,
+      changedBytes = false,
+      version = 0
+    const photo = { id: '72', name: '林地', imageFile: { url: '/cms/72.png' } }
+    const upload = jest.fn(async () => photo)
+    const write = jest.fn(async () => ({ id: '55' }))
+    runner.mockImplementation(async (_, fn) =>
+      fn({
+        prisma: {
+          $queryRawUnsafe: async () => [],
+          $executeRawUnsafe: async () => 1,
+        },
+        query: {
+          Post: { findMany: async () => [{ ...post, id: '55' }] },
+          Photo: { findOne: async () => photo, findMany: async () => [photo] },
+        },
+        db: { Photo: { createOne: upload }, Post: { createOne: write } },
+      })
+    )
+    global.fetch = jest.fn(async (url) => {
+      if (url.startsWith('https://www.googleapis.com/'))
+        return Response.json({
+          id: 'doc',
+          name: '森林',
+          mimeType: 'application/vnd.google-apps.document',
+        })
+      if (url.startsWith('https://docs.googleapis.com/'))
+        return Response.json({
+          tabs: [
+            {
+              documentTab: {
+                inlineObjects: {
+                  abc: {
+                    inlineObjectProperties: {
+                      embeddedObject: {
+                        title: '林地',
+                        imageProperties: {
+                          contentUri:
+                            'https://lh3.googleusercontent.com/private-' +
+                            ++version,
+                        },
+                      },
+                    },
+                  },
+                },
+                body: {
+                  content: [
+                    {
+                      paragraph: {
+                        elements: [
+                          { textRun: { content: '文字', textStyle: { bold } } },
+                          { inlineObjectElement: { inlineObjectId: 'abc' } },
+                          { textRun: { content: '圖說：林地\n' } },
+                        ],
+                      },
+                    },
+                    {
+                      paragraph: {
+                        elements: [
+                          { inlineObjectElement: { inlineObjectId: 'abc' } },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        })
+      return new Response(
+        changedBytes ? Buffer.concat([png, Buffer.from([0])]) : png,
+        { headers: { 'content-type': 'image/png' } }
+      )
+    })
+    try {
+      const preview = (
+        await send({
+          postId: undefined,
+          action: 'compose',
+          instruction: '匯入 https://docs.google.com/document/d/doc/edit',
+        })
+      ).json
+      expect(preview.images).toHaveLength(1)
+      expect(JSON.stringify(preview)).not.toContain('googleusercontent')
+      expect(preview.blocks[1].caption).toBe('圖說：林地')
+      const create = {
+        action: 'create',
+        ticket: preview.ticket,
+        postId: undefined,
+      }
+      bold = false
+      expect((await send(create)).json.error).toBe('SOURCE_CHANGED')
+      bold = true
+      changedBytes = true
+      expect((await send(create)).json.error).toBe('SOURCE_CHANGED')
+      expect(runner).not.toHaveBeenCalled()
+      changedBytes = false
+      expect((await send(create)).json).toEqual({ id: '55', state: 'draft' })
+      expect(upload).toHaveBeenCalledTimes(1)
+      expect(upload.mock.calls[0][0].data.description).toBe('圖說：林地')
+      const { content, heroImage, state } = write.mock.calls[0][0].data
+      expect(state).toBe('draft')
+      expect(heroImage).toBeUndefined()
+      expect(content.blocks[0].inlineStyleRanges[0].style).toBe('BOLD')
+      expect(Object.values(content.entityMap).map((e) => e.data.id)).toEqual([
+        '72',
+        '72',
+      ])
+      expect(content.entityMap[1].data.desc).toBe('圖說：林地')
+      expect(JSON.stringify(content)).not.toContain('googleusercontent')
+    } finally {
+      global.fetch = original
+    }
   })
   test('Drive requests require live CMS access, disallow token injection and cannot execute writes', async () => {
     const body = { action: 'drive', query: { op: 'list' } }

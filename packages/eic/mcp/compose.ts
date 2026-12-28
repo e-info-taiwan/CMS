@@ -1,3 +1,4 @@
+import type { ImportedDoc } from '../services/docs-import'
 import { z } from 'zod'
 import { readDrive } from '../services/drive-reader'
 import { articleText } from './assistant-model'
@@ -109,6 +110,7 @@ export async function compose(
     save: (
       article: z.infer<typeof articleText>,
       nonce: string,
+      imported: ImportedDoc,
       upload?: Awaited<ReturnType<typeof loadPhoto>>['upload']
     ) => Promise<unknown>
   }
@@ -135,13 +137,24 @@ export async function compose(
   const token = await access.token()
   if (!token) return { authorizationUrl: (await access.connect()).url }
   const readSources = async () => {
-    const file = await readDrive(token, { op: 'read', ...doc })
-    if (!('text' in file) || file.item?.kind !== 'doc' || !file.text?.trim())
+    const file = await readDrive(token, { op: 'read', ...doc }, true)
+    if (
+      !file.imported ||
+      file.item?.kind !== 'doc' ||
+      (!file.text.trim() && !file.imported.uploads.length)
+    )
       throw new ToolError('DOC_REQUIRED')
     if (file.truncated || file.text.length > 50000)
       throw new ToolError('DOC_LONG')
+    if (file.imported.uploads.length && !access.available('upload_photo'))
+      throw new ToolError('FEATURE_DISABLED')
     const hero = photo ? await loadPhoto(token, photo) : undefined
-    return { name: file.item.name, text: file.text, hero }
+    return {
+      name: file.item.name,
+      text: file.text.trim() || '（圖片稿）',
+      hero,
+      imported: file.imported,
+    }
   }
   const loaded = await readSources().catch((error) => {
     if (error instanceof ToolError && error.code === 'DRIVE_CONNECT')
@@ -149,13 +162,20 @@ export async function compose(
     throw error
   })
   if (!loaded) return { authorizationUrl: (await access.connect()).url }
-  const { hero, name, text } = loaded
-  const docDigest = hash(JSON.stringify([name, text]))
+  const { hero, name, text, imported } = loaded
+  const docDigest = hash(
+    JSON.stringify([
+      name,
+      text,
+      imported.blocks,
+      imported.uploads.map((u) => [u.name, u.mimeType, hash(u.base64)]),
+    ])
+  )
   const digest = hash(JSON.stringify([docDigest, hero?.upload]))
   if (input.action === 'create') {
     const plan = input.ticket.plan
     if (plan.digest !== digest) throw new ToolError('SOURCE_CHANGED')
-    return access.save(plan.article, plan.nonce, hero?.upload)
+    return access.save(plan.article, plan.nonce, imported, hero?.upload)
   }
   if (!('instruction' in links)) throw new ToolError('INVALID_ARGUMENTS')
   const original = {
@@ -171,17 +191,25 @@ export async function compose(
   )
     throw new ToolError('SOURCE_CHANGED')
   let article = revision ? previous.article : original
-  const ai = access.available('compose_article')
+  const ai = text !== '（圖片稿）' && access.available('compose_article')
   if (ai)
     article = articleText.parse(
       await access.run('compose_article', {
-        instruction: links.instruction,
+        instruction:
+          links.instruction.slice(0, 2950) +
+          '（只編輯標題和前言，保留原始文件內文）',
         article,
       })
     )
   else if (revision && !links.instruction.includes('【首圖】'))
     throw new ToolError('FEATURE_DISABLED')
-  await access.run('preview_post_draft', article)
+  // The model must never replace source blocks or choose image IDs.
+  article.contentText = original.contentText
+  await access.run('preview_post_draft', {
+    title: article.title,
+    briefText: article.briefText,
+    contentBlocks: imported.blocks.filter((b) => b.type !== 'image'),
+  })
   const plan = planSchema.parse({
     doc,
     photo,
@@ -194,6 +222,11 @@ export async function compose(
   return {
     ticket: { plan, mac: mac(plan) },
     source: name,
+    blocks: imported.blocks,
+    images: imported.uploads.map(
+      (u) => 'data:' + u.mimeType + ';base64,' + u.base64
+    ),
+    warnings: imported.warnings,
     image: hero?.image,
     imageName: hero?.upload.name,
     ai,

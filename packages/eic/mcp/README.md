@@ -13,9 +13,13 @@
 
 ### 在對話建立新稿
 
-輸入「幫我用 https://docs.google.com/document/d/DOC_ID/edit 的內容建立一篇草稿，圖片使用 https://drive.google.com/file/d/PHOTO_ID/view」。首次需在新分頁完成 Drive 授權，回來按「已授權，繼續」。只接受一份 Docs 和最多一張可下載的 JPEG、PNG、WebP 圖片（5 MiB）。文件以純文字讀取，上限 5 萬字元，不匯入內嵌圖片和排版。指定圖片作為首圖。
+輸入「幫我用 https://docs.google.com/document/d/DOC_ID/edit 的內容建立一篇草稿，圖片使用 https://drive.google.com/file/d/PHOTO_ID/view」。首次需在新分頁完成 Drive 授權，回來按「已授權，繼續」。一次匯入一份 Docs。另貼的 Drive 圖片只用作首圖，文件內的圖片會自動放在內文。僅瀏覽雲端硬碟不會啟動匯入。
 
-需要開啟 MCP 寫入。啟用 AI 時，伺服器會把指令（已替換分享連結）、文件名稱與文字交給 Gemini 整稿，可繼續要求改標題、調整前言或貼另一張首圖。未啟用 AI 時只匯入原文與檔名。對話暫存於目前頁面。按「建立草稿」前只讀取來源並預檢，確認時會驗證十分鐘有效的簽章、重新讀取來源並核對內容與使用者權限。透過同一筆資料庫交易執行 `upload_photo` 和 `create_post_draft`，不改目前文章。若資料庫回滾，外部儲存空間仍可能留有已上傳的檔案。
+- 「查看內文」可核對段落、粗體、斜體、底線、刪除線、上下標、文字及背景顏色、HTTP(S) 連結、清單層級、表格與圖說。內文直接轉為 Draft.js，AI 僅處理標題和前言。標題對應 CMS 的 H2 到 H4。字型、字級、行距、分頁及編號樣式依 CMS 顯示。段落中的圖片會切開文字，以獨立圖片區塊呈現。浮動圖片放在所屬段落前。合併儲存格補空格，含圖片或巢狀表格的表格按儲存格順序展開。請核對預覽提示。
+- 圖片下方標有「圖說：」「圖片來源：」「攝影：」等的段落會轉成含樣式和連結的圖說。其他情況優先使用圖片描述或標題，未辨識的段落保留在內文。相同位元組的圖片在同一次建稿只上傳一次，可有不同圖說。不同次匯入不比對既有圖庫。
+- 每份文件最多 5 萬 UTF-16 單位、500 個頂層區塊、50 個圖片位置、20 張不同內嵌圖（合計 16 MiB）。單張圖片限 JPEG、PNG、WebP，最多 5 MiB、4000 萬像素。遇到無法下載或不支援的圖片會停止匯入。後端只從 Google 的暫時圖片網址讀取，不使用文件作者指定的來源網址。簽章以格式、文字與圖片內容核對，不依賴暫時網址。確認時重新讀取，再將圖庫 Photo ID 寫入 Draft.js 圖片實體。每張圖都計入 MCP 寫入配額。
+
+需要開啟 MCP 寫入。啟用 AI 時，伺服器會把指令（已替換分享連結）、文件名稱與文字交給 Gemini 擬標題及前言，可繼續要求改標題、調整前言或貼另一張首圖。未啟用 AI 時直接匯入文件，使用檔名為標題。對話暫存於目前頁面。按「建立草稿」前只讀取來源並預檢，確認時會驗證十分鐘有效的簽章、重新讀取來源並核對內容與使用者權限。透過同一筆資料庫交易執行 `upload_photo` 和 `create_post_draft`，不改目前文章。若資料庫回滾，外部儲存空間仍可能留有已上傳的檔案。
 
 ### Google 雲端硬碟（僅 CMS 抽屜）
 
@@ -250,7 +254,7 @@ AI tools 同時受 CMS 既有 `FEATURE_TOGGLE_TAG_VECTOR`、`TAG_SIMILARITY_CHEC
 }
 ```
 
-`contentBlocks`、`briefBlocks`、`citationsBlocks` 支援 paragraph、heading（level 字串 2/3/4）、quote、list_item（ordered 布林）、image。每個欄位最多 500 個區塊、50 張圖片、合計 50,000 個文字 UTF-16 units；註解文字另限合計 50,000。文字區塊可帶 styles、links、annotations，格式見 [範例](../../../docs/mcp-editor-comparison.md)。圖片 entity 的 URL／尺寸由可讀 Photo 資料產生，圖說同時寫入 captionRichText，前後補齊必要的空段落；不接受任意 DraftJS JSON 或嵌入 HTML。
+`contentBlocks`、`briefBlocks`、`citationsBlocks` 支援 paragraph、heading（level 字串 2/3/4）、quote、list_item（ordered 布林與 depth 層級）、image（captionBlock 保留富文字，linkUrl 是點擊目標）、table（rows 為列、儲存格、文字區塊三層陣列）。每個欄位最多 500 個區塊、50 張圖片、合計 50,000 個文字 UTF-16 units；註解文字另限合計 50,000。文字區塊可帶 styles、links、annotations，格式見 [範例](../../../docs/mcp-editor-comparison.md)。圖片 entity 的 URL／尺寸由可讀 Photo 資料產生，圖說同時寫入 captionRichText，前後補齊必要的空段落；不接受任意 DraftJS JSON 或嵌入 HTML。
 
 草稿單筆關聯：heroImageId、ogImageId、sectionId、classifyId、topicId，傳 null 清除。多筆關聯：tagIds、categoryIds、locationIds、reporterIds、stringerIds、translatorIds、reviewerIds、writerIds、sourceIds、relatedPostIds，更新時**完整取代**，[] 清空，省略保留。陣列最多 100 個不重複 ID。相關文章也受 owner／ACL 檢查，editor 不能藉關聯工具存取其他作者的文章。只需換分類或首圖時，changes 只傳相關 ID 即可，原內文圖片與格式保持不變。
 

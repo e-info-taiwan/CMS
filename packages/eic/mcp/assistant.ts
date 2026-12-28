@@ -124,7 +124,7 @@ export function registerAssistant(
             connect: () => startDrive(req, res, user),
             available,
             run,
-            save: async (article, idempotencyKey, upload) => {
+            save: async (article, idempotencyKey, imported, upload) => {
               const { identity } = await authorize()
               if (!runtime.draftRunner) throw new ToolError('FEATURE_DISABLED')
               return runtime.draftRunner(identity, async (tx) => {
@@ -134,15 +134,43 @@ export function registerAssistant(
                     ...runtime,
                     draftRunner: async (_, fn) => fn(tx),
                   })
-                const photo = upload
-                  ? await write('upload_photo', { ...upload, idempotencyKey })
-                  : undefined
-                const draft = await write('create_post_draft', {
-                  ...article,
-                  idempotencyKey,
-                  ...(photo ? { heroImageId: photo.id } : {}),
+                const uploaded = new Map<string, string>()
+                async function saveImage(
+                  image: (typeof imported.uploads)[number]
+                ) {
+                  const digest = hash(image.base64)
+                  const saved = uploaded.get(digest)
+                  if (saved) return saved
+                  const result = await write('upload_photo', {
+                    ...image,
+                    idempotencyKey: hash(idempotencyKey + ':' + digest),
+                  })
+                  const id = itemId.parse(result.id)
+                  uploaded.set(digest, id)
+                  return id
+                }
+                const ids: string[] = []
+                for (const image of imported.uploads)
+                  ids.push(await saveImage(image))
+                const heroImageId = upload ? await saveImage(upload) : undefined
+                const contentBlocks = imported.blocks.map((block) => {
+                  if (block.type !== 'image') return block
+                  const photoId = ids[Number(block.photoId) - 1]
+                  if (!photoId) throw new ToolError('INVALID_IMAGE')
+                  return { ...block, photoId }
                 })
-                return { id: draft.id, state: draft.state, photoId: photo?.id }
+                const draft = await write('create_post_draft', {
+                  title: article.title,
+                  briefText: article.briefText,
+                  contentBlocks,
+                  idempotencyKey,
+                  ...(heroImageId ? { heroImageId } : {}),
+                })
+                return {
+                  id: draft.id,
+                  state: draft.state,
+                  photoId: heroImageId,
+                }
               })
             },
           })

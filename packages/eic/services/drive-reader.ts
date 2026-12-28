@@ -1,3 +1,4 @@
+import type { DocsTab, Structural } from './docs-import'
 import { z } from 'zod'
 import { ToolError } from '../mcp/errors'
 
@@ -64,21 +65,19 @@ function info(file: FileInfo) {
     resourceKey: file.resourceKey,
   }
 }
-type Block = {
-  paragraph?: { elements?: { textRun?: { content: string } }[] }
-  table?: { tableRows?: { tableCells?: { content?: Block[] }[] }[] }
-  tableOfContents?: { content?: Block[] }
-}
-type Tab = {
-  title: string
-  documentTab?: { body?: { content?: Block[] } }
-  childTabs?: Tab[]
-}
-function blocks(items: Block[] = []): string {
+function blocks(items: Structural[] = []): string {
   return items
     .map(
       (b) =>
-        b.paragraph?.elements?.map((e) => e.textRun?.content || '').join('') ??
+        b.paragraph?.elements
+          ?.map(
+            (e) =>
+              e.textRun?.content ||
+              e.richLink?.richLinkProperties?.title ||
+              e.richLink?.richLinkProperties?.uri ||
+              ''
+          )
+          .join('') ??
         (b.table
           ? (b.table.tableRows || [])
               .map((row) =>
@@ -93,7 +92,7 @@ function blocks(items: Block[] = []): string {
     )
     .join('')
 }
-function docs(tabs: Tab[], root = true): string {
+function docs(tabs: DocsTab[], root = true): string {
   if (root && tabs.length === 1 && !tabs[0].childTabs?.length)
     return blocks(tabs[0].documentTab?.body?.content)
   return tabs
@@ -111,7 +110,8 @@ function column(value: string) {
 }
 export async function readDrive(
   token: string,
-  input: z.infer<typeof driveQuery>
+  input: z.infer<typeof driveQuery>,
+  richDocument = false
 ) {
   const get = async (
     url: string,
@@ -244,16 +244,31 @@ export async function readDrive(
     if (JSON.stringify(rows).length > 150000) throw new ToolError('DRIVE_RANGE')
     return { item, sheets, sheetId: sheet.sheetId, range, rows }
   }
-  const text: string =
-    item.kind === 'doc'
-      ? docs(
-          (
-            await get('https://docs.googleapis.com/v1/documents/' + input.id, {
-              includeTabsContent: 'true',
-              suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
-            })
-          ).tabs || []
-        )
-      : await get(url, { alt: 'media', supportsAllDrives: 'true' }, 'text')
+  if (item.kind === 'doc') {
+    const tabs: DocsTab[] =
+      (
+        await get('https://docs.googleapis.com/v1/documents/' + input.id, {
+          includeTabsContent: 'true',
+          suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+        })
+      ).tabs || []
+    const text = docs(tabs)
+    if (richDocument) {
+      if (text.length > 50000) throw new ToolError('DOC_LONG')
+      const { importDocs } = await import('./docs-import')
+      const imported = await importDocs(tabs, item.name)
+      return { item, text, truncated: false, imported }
+    }
+    return {
+      item,
+      text: text.slice(0, 100000),
+      truncated: text.length > 100000,
+    }
+  }
+  const text: string = await get(
+    url,
+    { alt: 'media', supportsAllDrives: 'true' },
+    'text'
+  )
   return { item, text: text.slice(0, 100000), truncated: text.length > 100000 }
 }

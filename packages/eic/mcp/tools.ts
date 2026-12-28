@@ -164,7 +164,7 @@ const descriptors = [
   {
     name: 'create_post_draft',
     description:
-      '新增草稿。可設定文字、首圖、OG圖、標籤、三層分類、專題、地點、署名與參考資料。contentBlocks 支援段落、標題、清單、引言及圖片，與 contentText 二選一。多筆關聯傳 ID 陣列；idempotencyKey 至少16字元，同一操作重試必須沿用原值，30天內不重複建立。',
+      '新增草稿。可設定文字、首圖、OG圖、標籤、三層分類、專題、地點、署名與參考資料。contentBlocks 支援段落、標題、清單、引言、表格及圖片，與 contentText 二選一。多筆關聯傳 ID 陣列；idempotencyKey 至少16字元，同一操作重試必須沿用原值，30天內不重複建立。',
   },
   {
     name: 'update_post_draft',
