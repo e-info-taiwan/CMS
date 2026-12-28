@@ -308,3 +308,50 @@ test('AI budget and cross-request lease block work before expensive service call
   ).rejects.toThrow('BUSY')
   expect(checkTagNameSimilarity).not.toHaveBeenCalled()
 })
+
+test('only the internal runtime can supply unsaved text and tag selection', async () => {
+  const {
+    suggestAndApplyPostTags,
+  } = require('../services/ai-post-tags-suggestion')
+  const context = {
+    query: {
+      Post: {
+        findMany: jest.fn(async () => [{ id: '9', content: null, tags: [] }]),
+      },
+    },
+  }
+  const editorDraft = {
+    title: 'Title',
+    brief: 'Brief',
+    content: 'Fresh text',
+    tagIds: ['15'],
+  }
+  const runtime = {
+    config: { ...config, aiEnabled: true },
+    store: new MemoryStore(),
+    editorDraft,
+  }
+  const run = (args) =>
+    executeTool(
+      'suggest_post_tags',
+      args,
+      context,
+      identity,
+      config.secret,
+      runtime
+    )
+  await expect(run({ postId: '9', editorDraft })).rejects.toThrow(
+    'INVALID_ARGUMENTS'
+  )
+  suggestAndApplyPostTags.mockImplementationOnce(
+    async (_context, _id, access) => {
+      expect(await access.readPost()).toEqual({
+        content: { blocks: [{ text: 'Fresh text' }] },
+        tags: [{ id: 15 }],
+      })
+      return { targetCount: 5, possibleTypos: [], candidates: [] }
+    }
+  )
+  await expect(run({ postId: '9' })).resolves.toMatchObject({ applied: false })
+  expect(scopesFor('assist_post')).toEqual(['cms:read', 'cms:ai'])
+})

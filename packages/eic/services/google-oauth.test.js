@@ -303,6 +303,7 @@ test('withGoogleSessionData strips Bearer header, rejects non-Google sessions, a
   const session = await wrappedSession.get({ context: validCtx })
   expect(seenAuthHeader).toBeUndefined()
   expect(session).toEqual({
+    authProvider: 'google',
     listKey: 'User',
     itemId: '5',
     data: {
@@ -347,4 +348,98 @@ test('withGoogleSessionData strips Bearer header, rejects non-Google sessions, a
   expect(
     await wrappedSession.get({ context: mismatchedEmailCtx })
   ).toBeUndefined()
+})
+
+test('Drive consent is separate from login, session-bound, read-only and disconnectable', async () => {
+  process.env.MCP_ENABLED = 'true'
+  process.env.MCP_OAUTH_ISSUER = 'https://cms.e-info.org.tw'
+  const google = require('./google-oauth')
+  const { startDrive, finishDrive, driveToken } = require('./drive-auth')
+  const { PostgresStore } = require('../mcp/store')
+  const { MemoryStore } = require('../mcp/test-helpers')
+  const memory = new MemoryStore()
+  const put = jest
+    .spyOn(PostgresStore.prototype, 'put')
+    .mockImplementation(memory.put.bind(memory))
+  const user = { id: '1', role: 'editor', email: 'editor@example.org' }
+  const common = {
+    withRequest: async () => ({
+      session: {
+        authProvider: 'google',
+        listKey: 'User',
+        itemId: '1',
+        data: user,
+      },
+    }),
+  }
+  const request = { headers: { cookie: 'keystonejs-session=login' } }
+  const cookies = {}
+  const res = {
+    append: (_, value) =>
+      Object.assign(cookies, require('cookie').parse(value.split(';')[0])),
+    setHeader: jest.fn(),
+    send: jest.fn(),
+    status: jest.fn().mockReturnThis(),
+    type: jest.fn(),
+  }
+  const { url } = await startDrive(request, res, user)
+  const params = new URL(url).searchParams
+  const scope = 'https://www.googleapis.com/auth/drive.readonly'
+  expect(params.get('scope').split(' ')).toEqual(['openid', 'email', scope])
+  expect(params.get('access_type')).toBe('online')
+  const callback = {
+    headers: {
+      cookie:
+        request.headers.cookie +
+        '; __Secure-eic-drive-state=' +
+        cookies['__Secure-eic-drive-state'],
+    },
+    query: { state: params.get('state'), code: 'fake' },
+  }
+  const tokens = {
+    scope,
+    access_token: 'personal-access',
+    expiry_date: Date.now() + 3600000,
+  }
+  const exchange = jest
+    .spyOn(google, 'exchangeGoogleCredentials')
+    .mockResolvedValueOnce({ identity: { email: 'other@example.org' }, tokens })
+    .mockResolvedValue({ identity: user, tokens })
+  try {
+    await finishDrive(callback, res, common)
+    expect(res.status).toHaveBeenCalledWith(403)
+    expect(put).not.toHaveBeenCalled()
+    await finishDrive(callback, res, common)
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(put.mock.calls)).not.toContain('personal-access')
+    const connected = {
+      headers: {
+        cookie:
+          request.headers.cookie +
+          '; __Secure-eic-drive=' +
+          cookies['__Secure-eic-drive'],
+      },
+    }
+    expect(await driveToken(connected, res, user, memory)).toBe(
+      'personal-access'
+    )
+    expect(
+      await driveToken(connected, res, { ...user, id: '2' }, memory)
+    ).toBeNull()
+    expect(
+      await driveToken(
+        {
+          headers: { cookie: connected.headers.cookie.replace('login', 'new') },
+        },
+        res,
+        user,
+        memory
+      )
+    ).toBeNull()
+    await driveToken(connected, res, user, memory, true)
+    expect(await driveToken(connected, res, user, memory)).toBeNull()
+  } finally {
+    exchange.mockRestore()
+    put.mockRestore()
+  }
 })

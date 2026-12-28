@@ -150,3 +150,27 @@ index 94011de..c4dd106 100644
        }
      }, props)))
    );
+diff --git a/node_modules/@keystone-6/core/___internal-do-not-use-will-break-in-patch/admin-ui/pages/ItemPage/dist/keystone-6-core-___internal-do-not-use-will-break-in-patch-admin-ui-pages-ItemPage.esm.js b/node_modules/@keystone-6/core/___internal-do-not-use-will-break-in-patch/admin-ui/pages/ItemPage/dist/keystone-6-core-___internal-do-not-use-will-break-in-patch-admin-ui-pages-ItemPage.esm.js
+--- a/node_modules/@keystone-6/core/___internal-do-not-use-will-break-in-patch/admin-ui/pages/ItemPage/dist/keystone-6-core-___internal-do-not-use-will-break-in-patch-admin-ui-pages-ItemPage.esm.js
++++ b/node_modules/@keystone-6/core/___internal-do-not-use-will-break-in-patch/admin-ui/pages/ItemPage/dist/keystone-6-core-___internal-do-not-use-will-break-in-patch-admin-ui-pages-ItemPage.esm.js
+@@ -187,6 +187,20 @@
+       }));
+     }, [setValue]),
+     value: state.value
++  }), list.fields.title && list.fields.title.controller.ItemPanel && jsx(list.fields.title.controller.ItemPanel, {
++    key: itemId,
++    item: state.item.data,
++    values: state.value,
++    modes: fieldModes,
++    dirty: hasChangedFields,
++    saving: loading,
++    change: (path, value) => {
++      if (loading || fieldModes[path] !== 'edit') return;
++      setValue(current => current !== state ? current : ({
++        item: current.item,
++        value: { ...current.value, [path]: { kind: 'value', value } }
++      }));
++    }
+   }), jsx(Toolbar, {
+     onSave: onSave,
+     hasChangedFields: !!changedFields.size,

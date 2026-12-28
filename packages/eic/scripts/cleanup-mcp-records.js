@@ -16,7 +16,7 @@ async function main() {
   const prisma = new PrismaClient()
   try {
     const counts = await prisma.$queryRawUnsafe(
-      `SELECT kind, COUNT(*)::int AS count FROM "McpRecord" WHERE "expiresAt" < NOW() AND kind IN ('transaction','code','access','refresh','grant','rate','lease','write_result') GROUP BY kind`
+      `SELECT kind, COUNT(*)::int AS count FROM "McpRecord" WHERE "expiresAt" < NOW() AND kind IN ('transaction','code','access','refresh','grant','rate','lease','write_result','assistant-confirm','drive-grant') GROUP BY kind`
     )
     console.info('Expired MCP records', counts)
     if (!args.includes('--apply')) return
@@ -24,7 +24,7 @@ async function main() {
       deleted
     do {
       deleted = await prisma.$executeRawUnsafe(
-        `DELETE FROM "McpRecord" WHERE id IN (SELECT id FROM "McpRecord" WHERE "expiresAt" < NOW() AND kind IN ('transaction','code','access','refresh','grant','rate','lease','write_result') ORDER BY "expiresAt" LIMIT 1000 FOR UPDATE SKIP LOCKED)`
+        `DELETE FROM "McpRecord" WHERE id IN (SELECT id FROM "McpRecord" WHERE "expiresAt" < NOW() AND kind IN ('transaction','code','access','refresh','grant','rate','lease','write_result','assistant-confirm','drive-grant') ORDER BY "expiresAt" LIMIT 1000 FOR UPDATE SKIP LOCKED)`
       )
       total += deleted
     } while (deleted === 1000)

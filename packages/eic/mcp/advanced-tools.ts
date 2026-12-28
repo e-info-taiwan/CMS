@@ -1,3 +1,9 @@
+import {
+  composeInput,
+  composeArticle,
+  assistantModel,
+  EditorDraft,
+} from './assistant-model'
 import { z } from 'zod'
 import type { KeystoneContext } from '@keystone-6/core/types'
 import envVar from '../environment-variables'
@@ -8,6 +14,14 @@ import { readablePost } from './drafts'
 import type { PostTagAccess } from '../services/ai-post-tags-suggestion'
 
 export const aiSchemas = {
+  compose_article: composeInput,
+  assist_post: z
+    .object({
+      postId: z.string().regex(/^[1-9][0-9]{0,9}$/),
+      mode: z.enum(['summary', 'command']),
+      instruction: z.string().trim().max(1500).default(''),
+    })
+    .strict(),
   suggest_post_tags: z
     .object({ postId: z.string().regex(/^[1-9][0-9]{0,9}$/) })
     .strict(),
@@ -31,6 +45,8 @@ export const aiSchemas = {
 }
 export type AiTool = keyof typeof aiSchemas
 export function aiAvailable(name: string): boolean {
+  if (name === 'compose_article' || name === 'assist_post')
+    return !!envVar.ai?.gemini?.apiKey
   if (name === 'suggest_post_tags')
     return envVar.featureToggle.postVector && envVar.featureToggle.tagVector
   if (name === 'check_tag_similarity')
@@ -62,16 +78,19 @@ function ownerFilter(identity: Identity) {
 export function postTagAccess(
   context: KeystoneContext,
   identity: Identity,
-  postId: string
+  postId: string,
+  draft?: EditorDraft
 ): PostTagAccess {
   return {
     readPost: async () => {
       const post = await readablePost(context, identity, postId)
       return {
-        content: post.content,
-        tags: (post.tags || []).map((tag: { id: string }) => ({
-          id: Number(tag.id),
-        })),
+        content: draft ? { blocks: [{ text: draft.content }] } : post.content,
+        tags: draft
+          ? draft.tagIds.map((id) => ({ id: Number(id) }))
+          : (post.tags || []).map((tag: { id: string }) => ({
+              id: Number(tag.id),
+            })),
       }
     },
     filterTags: async (tags) => {
@@ -164,7 +183,8 @@ export async function executeAi(
   name: AiTool,
   input: Record<string, unknown>,
   context: KeystoneContext,
-  identity: Identity
+  identity: Identity,
+  draft?: EditorDraft
 ) {
   if (
     !identity.scopes.includes('cms:ai') ||
@@ -172,8 +192,35 @@ export async function executeAi(
   )
     throw new ToolError('FORBIDDEN')
   if (!aiAvailable(name)) throw new ToolError('FEATURE_DISABLED')
+  if (name === 'compose_article')
+    return composeArticle(composeInput.parse(input))
+  if (name === 'assist_post') {
+    const args = aiSchemas.assist_post.parse(input)
+    const post = await readablePost(context, identity, args.postId)
+    const text = (value: unknown) =>
+      typeof value === 'string'
+        ? value
+        : ((value as { blocks?: { text: string }[] })?.blocks || [])
+            .map((b) => b.text)
+            .join('\n')
+    const article = draft || {
+      title: post.title,
+      brief: text(post.brief),
+      content: text(post.content),
+    }
+    return assistantModel(args, {
+      title: article.title,
+      brief: article.brief,
+      content: article.content,
+    })
+  }
   if (name === 'suggest_post_tags') {
-    const access = postTagAccess(context, identity, input.postId as string)
+    const access = postTagAccess(
+      context,
+      identity,
+      input.postId as string,
+      draft
+    )
     await access.readPost()
     const { suggestAndApplyPostTags } = await import(
       '../services/ai-post-tags-suggestion'

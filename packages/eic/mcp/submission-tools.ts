@@ -70,7 +70,8 @@ export async function executeSubmission(
   name: keyof typeof submissionSchemas,
   args: unknown,
   context: KeystoneContext,
-  identity: Identity
+  identity: Identity,
+  draft?: import('./assistant-model').EditorDraft
 ): Promise<Record<string, unknown>> {
   if (!submissionAllowed(name, identity.user.role))
     throw new ToolError('FORBIDDEN')
@@ -230,7 +231,8 @@ export async function executeSubmission(
       applied: false,
     }
   }
-  const tagIds = (post.tags || []).map((tag: { id: string }) => tag.id)
+  const tagIds =
+    draft?.tagIds ?? (post.tags || []).map((tag: { id: string }) => tag.id)
   if (!tagIds.length) return { items: [], applied: false }
   const cutoff = new Date()
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 5)

@@ -1,6 +1,29 @@
 # EIC CMS MCP
 
-35 個 tools 已實作（管理角色最多 35 個，editor 最多 33 個；依 scopes／功能開關再過濾），MCP／AI／寫入三個開關預設關閉。與 CMS 同 repo、同服務，沿用 Google 登入及既有 User；MCP 自行簽發 opaque bearer token，不接受 Google token 或 CMS cookie 直接呼叫 tools。完整架構及上線驗收項目見 [開發設計](../../../docs/mcp-development.md)。2026-12-09 新增項目及參考 repo 對照見 [CMS 上稿功能補齊](../../../docs/mcp-editor-comparison.md)。
+37 個 tools 已實作（管理角色最多 37 個，editor 最多 35 個；依 scopes／功能開關再過濾），MCP／AI／寫入三個開關預設關閉。與 CMS 同 repo、同服務，沿用 Google 登入及既有 User；MCP 自行簽發 opaque bearer token，不接受 Google token 或 CMS cookie 直接呼叫 tools。完整架構及上線驗收項目見 [開發設計](../../../docs/mcp-development.md)。2026-12-09 新增項目及參考 repo 對照見 [CMS 上稿功能補齊](../../../docs/mcp-editor-comparison.md)。
+
+## CMS 文章編輯助手
+
+從首頁、文章列表、新增文章或既有文章開啟右側「編輯助手」。使用同源的 `POST /api/editor-assistant` 和 Google CMS session。瀏覽器不用設定外部服務或取得 MCP token。外部 `/mcp` 仍只接受 OAuth。兩個入口共用 `executeTool`、`toolVisible`、Keystone ACL、AI 與寫入配額。每次請求都重新查詢帳號和文章存取權，admin、moderator 可處理可見文章，editor 僅限自己建立的文章。contributor 無助手操作權。舊密碼 session 仍須先用 Google 登入。
+
+- `MCP_ENABLED=true` 並設定同源的 `MCP_OAUTH_ISSUER` 後顯示入口。既有 Post 需先有 ID。Keystone 5.2.0 的 ItemPage patch 透過標題 controller 掛載表單元件，升級時請驗證表單回填、唯讀和未儲存狀態。開發環境更新 patch 後需套用根目錄 patches 並重新建置 Admin UI。
+- 「推薦相關文章」依當前表單的標籤比對。摘要與自然語言指令需 `MCP_AI_TOOLS_ENABLED=true` 和伺服器 `GEMINI_API_KEY`，模型沿用 `GEMINI_MODEL`。「建議標籤」還需要 `FEATURE_TOGGLE_TAG_VECTOR`、`FEATURE_TOGGLE_POST_VECTOR` 與既有向量服務。AI 會收到文章文字，未儲存內容只隨當次請求傳入，助手不保存對話或稿件快照。
+- 摘要以純文字取代前言，標題可透過編輯指令改寫。標籤和相關文章僅追加勾選項目，尚未建檔的標籤列為參考。按「套用」後仍需儲存文章。表單已變動時請重新取得建議。
+- `MCP_WRITE_ENABLED=true` 時，草稿與排程文章可在儲存後另行確認發布或排程。確認票據綁定使用者、文章版本、操作及時間，兩分鐘有效，僅能使用一次。排程使用瀏覽器時區並轉成 UTC，仍需部署下方的 `mcp:publish-due` worker 才會到期發布。若確認時連線中斷，先核對文章狀態再操作。
+
+### 在對話建立新稿
+
+輸入「幫我用 https://docs.google.com/document/d/DOC_ID/edit 的內容建立一篇草稿，圖片使用 https://drive.google.com/file/d/PHOTO_ID/view」。首次需在新分頁完成 Drive 授權，回來按「已授權，繼續」。只接受一份 Docs 和最多一張可下載的 JPEG、PNG、WebP 圖片（5 MiB）。文件以純文字讀取，上限 5 萬字元，不匯入內嵌圖片和排版。指定圖片作為首圖。
+
+需要開啟 MCP 寫入。啟用 AI 時，伺服器會把指令（已替換分享連結）、文件名稱與文字交給 Gemini 整稿，可繼續要求改標題、調整前言或貼另一張首圖。未啟用 AI 時只匯入原文與檔名。對話暫存於目前頁面。按「建立草稿」前只讀取來源並預檢，確認時會驗證十分鐘有效的簽章、重新讀取來源並核對內容與使用者權限。透過同一筆資料庫交易執行 `upload_photo` 和 `create_post_draft`，不改目前文章。若資料庫回滾，外部儲存空間仍可能留有已上傳的檔案。
+
+### Google 雲端硬碟（僅 CMS 抽屜）
+
+使用「開啟 Google 雲端硬碟」進入檔案清單。首次請按「前往 Google 授權」，選擇與 CMS 相同的 Google 帳號，完成後回到原分頁按「重新整理」。使用者可以搜尋檔名、瀏覽資料夾、貼上 Google 檔案網址或中斷連線。單純瀏覽不會將檔案內容傳給模型，也不會新增到文章。外部 MCP 不會取得 CMS 使用者的 Google 權限。
+
+- 在 CMS 登入用的 Google Cloud 專案啟用 Drive API、Docs API、Sheets API。既有 OAuth Web Client 使用同源的 `/api/auth/google/callback`，`GOOGLE_OAUTH_REDIRECT_URI` 的 origin 需與 `MCP_OAUTH_ISSUER` 一致。一般登入維持原範圍。另於 OAuth 同意畫面設定 `https://www.googleapis.com/auth/drive.readonly`。這是受限制範圍，對外提供前請核對 [Google 的審核與安全評估要求](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)。
+- 授權只要求線上讀取。伺服器使用加密的 `drive-grant` 記錄，綁定 CMS 登入工作階段、使用者及短效 HttpOnly cookie，最長一小時，不保存 refresh token。中斷連線會使這次 CMS 授權失效。過期記錄由既有 `mcp:cleanup --apply` 清理。若需撤銷 Google 對應用程式的授權，請在 Google 帳戶管理。
+- 預覽 Docs 分頁、段落及表格文字、文字檔、JPEG／PNG／WebP／GIF，以及 Sheets 各工作表的格式化值。文字最多顯示 10 萬字元，單次 Google 回應上限 8 MiB。試算表預設讀取前 50 列、10 欄，可改填 A1 範圍，每次最多 100 列、26 欄。受下載限制或其他格式提供 Google 原檔連結。
 
 ## 已提供的功能
 
@@ -21,6 +44,8 @@ ChatGPT 與 Claude 皆使用連線前授權：未驗證請求回 **HTTP 401 + `W
 
 | Tool | 範圍 |
 | --- | --- |
+| `compose_article` | 使用 `cms:ai` 將提供的文字整理成標題、前言和內文，不讀取網址或寫入。 |
+| `assist_post` | 以已儲存文章產生摘要或編輯建議。需要 `cms:ai`，僅回傳文字或建議操作，不會寫入。 |
 | `get_current_user` | 目前 user ID、名稱、角色、scopes；不列其他使用者或 email |
 | `search_posts` | 標題關鍵字、state、publishTime 起訖，ID 遞增，每頁最多 50 筆 |
 | `get_post` | 單筆文章、version、brief、DraftJS 純文字內文；每次最多 8,000 字元，用 `nextCursor` 接續；非 contributor 另回傳各最多 100 筆標籤／分類／作者關聯，以及首圖、OG 圖、專題等；contentImages 提供最多 100 筆內文圖片 ID、圖說及 blockIndex，並非完整富文字匯出 |
@@ -285,7 +310,7 @@ post_schedule 使用既有 server-only McpRecord，不新增表；每篇文章�
 4. 將 `https://<canonical-host>/mcp` 設為平台 MCP URL，要求 `cms:read`；AI 加上 `cms:ai`、寫入加上 `cms:write`，發布及線上內容編輯再加上 `cms:publish`；需要 refresh 時另要求 `offline_access`。Google callback 維持原設定；平台 callback 設定於 MCP client，兩者不可互換。
 5. 由 CMS 導覽列「MCP 連線」或 `/mcp-connections` 管理授權。授權資訊不由一般 CMS GraphQL/UI 暴露。
 
-第一版以一張 server-only `McpRecord` 表保存不同 kind：client、transaction、code、grant、access、refresh、rate、lease、write_result、post_schedule。`key` 唯一；bearer／code／transaction 的識別值只存 hash；payload 為受控 JSON，grant 是 refresh family。Code 兌換使用 row lock + conditional consume；refresh/revoke 固定先鎖 grant，重用 refresh 時須提交撤銷再回錯誤。所有 instance 共用 PostgreSQL，不依賴記憶體 session。
+第一版以一張 server-only `McpRecord` 表保存不同 kind：client、transaction、code、grant、access、refresh、rate、lease、write_result、assistant-confirm、drive-grant、post_schedule。`key` 唯一；bearer／code／transaction 的識別值只存 hash；payload 為受控 JSON，grant 是 refresh family。Code 兌換使用 row lock + conditional consume；refresh/revoke 固定先鎖 grant，重用 refresh 時須提交撤銷再回錯誤。所有 instance 共用 PostgreSQL，不依賴記憶體 session。
 
 限流使用共享 DB：OAuth 每來源 300 次／15 分鐘、DCR 另限 30 次、MCP 1,500 次。來源使用 socket／Express 的可信 IP；目前未信任外部 `X-Forwarded-For`，經既有 proxy 時可能合併為同一 bucket。AI 另限每 user 10 次／15 分鐘、寫入 30 次；兩類各以共享 lease 限制同一 user 同時一個請求。上線前應依實際 proxy topology 與流量確認限流容量，不能直接 `trust proxy=true`。HTTP/2 proxy 已為 MCP 路徑保留原始 `:authority`／Host，resource/issuer 仍以固定設定產生。
 

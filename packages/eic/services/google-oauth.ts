@@ -183,7 +183,13 @@ export function buildGoogleAuthorizationUrl(
   })
 }
 
-export async function exchangeAndVerifyGoogleCode({
+export async function exchangeAndVerifyGoogleCode(
+  input: Parameters<typeof exchangeGoogleCredentials>[0]
+): Promise<VerifiedGoogleIdentity> {
+  return (await exchangeGoogleCredentials(input)).identity
+}
+
+export async function exchangeGoogleCredentials({
   oauth2Client,
   code,
   redirectUri,
@@ -195,7 +201,7 @@ export async function exchangeAndVerifyGoogleCode({
   redirectUri: string
   expectedClientId: string
   statePayload: SealedOAuthState
-}): Promise<VerifiedGoogleIdentity> {
+}) {
   const { tokens } = await oauth2Client.getToken({
     code,
     codeVerifier: statePayload.codeVerifier,
@@ -252,11 +258,14 @@ export async function exchangeAndVerifyGoogleCode({
   }
 
   return {
-    sub: payload.sub,
-    email,
-    emailVerified: true,
-    name: (payload.name || email.split('@')[0] || 'User').trim(),
-    picture: payload.picture,
+    tokens,
+    identity: {
+      sub: payload.sub,
+      email,
+      emailVerified: true,
+      name: (payload.name || email.split('@')[0] || 'User').trim(),
+      picture: payload.picture,
+    },
   }
 }
 
@@ -466,6 +475,14 @@ export function registerGoogleOAuthRoutes(
   })
 
   app.get('/api/auth/google/callback', async (req, res) => {
+    // Drive consent never signs a user in, switches accounts or bootstraps a user.
+    if (
+      typeof req.query.state === 'string' &&
+      req.query.state.startsWith('drive.')
+    ) {
+      const { finishDrive } = await import('./drive-auth')
+      return finishDrive(req, res, commonContext)
+    }
     const secureCookie = shouldUseSecureCookies(req)
     const clearStateCookie = cookie.serialize(OAUTH_STATE_COOKIE_NAME, '', {
       httpOnly: true,
@@ -616,6 +633,7 @@ export function withGoogleSessionData(
 ): SessionStrategy<{
   listKey: string
   itemId: string
+  authProvider: 'google'
   data: GoogleSessionData
 }> {
   const { get, ...sessionStrategy } = _sessionStrategy
@@ -691,6 +709,7 @@ export function withGoogleSessionData(
         return {
           listKey: 'User',
           itemId: String(user.id),
+          authProvider: 'google' as const,
           data: {
             id: String(user.id),
             name: user.name,

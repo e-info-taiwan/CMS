@@ -354,7 +354,7 @@ const listConfigurations = list({
       },
     }),
     title: text({
-      ui: { views: './lists/views/post/title-rss-check' },
+      ui: { views: './lists/views/post/title-with-assistant' },
       label: '標題',
       validation: { isRequired: true },
     }),

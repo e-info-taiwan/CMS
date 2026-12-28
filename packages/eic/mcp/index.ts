@@ -1,4 +1,5 @@
 import express from 'express'
+import { assistantPath, registerAssistant } from './assistant'
 import * as cookie from 'cookie'
 import type { KeystoneContext } from '@keystone-6/core/types'
 import { authorizationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js'
@@ -187,6 +188,7 @@ export function registerMcpRoutes(
     .join(' ')
   const metadataUrl = `${config.issuer}/.well-known/oauth-protected-resource/mcp`
   const paths = [
+    assistantPath,
     '/mcp',
     '/mcp-auth',
     '/mcp-connections',
@@ -247,6 +249,7 @@ export function registerMcpRoutes(
     }
     next()
   })
+  registerAssistant(router, common, { config, store, draftRunner }, loadUser)
   // Mounted before Keystone's broad 50 MB parser.
   router.use(
     '/mcp-auth',

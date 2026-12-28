@@ -1,5 +1,10 @@
 /* eslint-env jest, node */
 /* eslint-disable @typescript-eslint/no-var-requires */
+jest.mock('../services/drive-auth', () => ({
+  driveToken: jest.fn(),
+  startDrive: async () => ({ url: 'https://accounts.google.com/' }),
+}))
+jest.mock('@google/genai', () => ({ GoogleGenAI: jest.fn() }))
 jest.mock('../environment-variables', () => ({
   __esModule: true,
   default: {
@@ -134,7 +139,7 @@ function setup(override = {}, draftRunner) {
     draftRunner
   )
   app.use((_req, res) => res.sendStatus(404))
-  return { app, store, provider, common, conf }
+  return { app, store, provider, common, conf, context, user }
 }
 async function mint(f, scopes = ['cms:read', 'offline_access']) {
   const code = randomToken(),
@@ -1257,4 +1262,291 @@ test('HTTP publishing requires explicit scope, advertises public effects, and di
   })
   expect(updateOne).toHaveBeenCalledTimes(1)
   expect(post.state).toBe('published')
+})
+
+describe('CMS editor assistant', () => {
+  const draft = {
+    title: '未儲存標題',
+    brief: '引言',
+    content: '尚未儲存的內文',
+    tagIds: ['77'],
+  }
+  const prepare = {
+    action: 'prepare',
+    operation: 'publish_post',
+    updatedAt: null,
+  }
+  const headers = { origin: config.issuer, 'content-type': 'application/json' }
+  let f, post, runner, send
+  beforeEach(() => {
+    post = {
+      id: '8',
+      state: 'draft',
+      title: '已儲存',
+      content: '舊稿',
+      tags: [],
+    }
+    runner = jest.fn(async (_identity, action) =>
+      action({
+        prisma: {
+          $queryRawUnsafe: async () => [],
+          $executeRawUnsafe: async () => 1,
+        },
+        query: { Post: { findMany: async () => [post] } },
+        db: {
+          Post: { updateOne: async ({ data }) => Object.assign(post, data) },
+        },
+      })
+    )
+    f = setup({ writeEnabled: true, aiEnabled: true }, runner)
+    f.common.withRequest = async () => ({
+      session: {
+        itemId: '1',
+        listKey: 'User',
+        data: { email: f.user.email },
+        authProvider: 'google',
+      },
+    })
+    f.context.query.Post.findMany.mockResolvedValue([post])
+    send = (body, extra = {}) =>
+      request(f.app, 'POST', '/api/editor-assistant', {
+        body: { postId: '8', ...body },
+        headers: { ...headers, ...extra },
+      })
+  })
+  test('requires a same-origin Google session and rechecks current access', async () => {
+    expect((await send({ action: 'status' })).json.publish).toBe(true)
+    expect(
+      (await send({ action: 'status' }, { origin: 'https://other.example' }))
+        .status
+    ).toBe(403)
+    expect(
+      (await send({ action: 'status' }, { authorization: 'Bearer invalid' }))
+        .status
+    ).toBe(403)
+    f.context.query.Post.findMany.mockResolvedValueOnce([])
+    expect((await send({ action: 'status' })).json.error).toBe('NOT_FOUND')
+    f.user.role = 'contributor'
+    expect((await send(prepare)).status).toBe(403)
+    f.common.withRequest = async () => ({
+      session: { itemId: '1', listKey: 'User', authProvider: 'password' },
+    })
+    expect((await send({ action: 'status' })).json.error).toBe(
+      'GOOGLE_REQUIRED'
+    )
+    expect(runner).not.toHaveBeenCalled()
+  })
+  test('creates a separate draft and hero only after reviewing the signed conversation', async () => {
+    const env = require('../environment-variables').default
+    const { GoogleGenAI } = require('@google/genai')
+    const generateContent = jest
+      .fn()
+      .mockResolvedValueOnce({
+        text: JSON.stringify({ title: '新聞標題', briefText: '摘要' }),
+      })
+      .mockResolvedValueOnce({ text: JSON.stringify({ title: '短標' }) })
+    GoogleGenAI.mockImplementation(() => ({ models: { generateContent } }))
+    env.ai = { gemini: { apiKey: 'test', model: 'test' } }
+    const { driveToken } = require('../services/drive-auth')
+    const reader = jest.spyOn(require('../services/drive-reader'), 'readDrive')
+    const image =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+    let text = '原文第一段\n第二段'
+    reader.mockImplementation(async (token, { id }) =>
+      id === 'abc'
+        ? { item: { kind: 'doc', name: '採訪稿' }, text }
+        : { image, item: { kind: 'image', name: '風景' } }
+    )
+    const instruction =
+      '幫我用 google docs https://docs.google.com/document/d/abc/edit上的內容，建立一篇文章草稿，圖片使用https://drive.google.com/file/d/xyz/view?resourcekey=secret的圖片'
+    const command = { postId: undefined, action: 'compose', instruction }
+    const createOne = jest.fn(async () => ({ id: '10' }))
+    const upload = jest.fn(async () => ({ id: '42' }))
+    runner.mockImplementation(async (_, fn) =>
+      fn({
+        prisma: {
+          $queryRawUnsafe: async () => [],
+          $executeRawUnsafe: async () => 1,
+        },
+        query: {
+          Post: { findMany: async () => [{ ...post, id: '10' }] },
+          Photo: {
+            findOne: async () => ({ id: '42' }),
+            findMany: async () => [{ id: '42' }],
+          },
+        },
+        db: { Photo: { createOne: upload }, Post: { createOne } },
+      })
+    )
+    try {
+      driveToken.mockResolvedValueOnce(null).mockResolvedValue('personal')
+      expect((await send(command)).json.authorizationUrl).toBe(
+        'https://accounts.google.com/'
+      )
+      expect(reader).not.toHaveBeenCalled()
+      const preview = (await send(command)).json
+      expect(preview).toMatchObject({
+        image,
+        ticket: {
+          plan: {
+            article: { title: '新聞標題', contentText: text },
+            photo: { id: 'xyz', resourceKey: 'secret' },
+          },
+        },
+      })
+      expect(generateContent.mock.calls[0][0].contents).not.toContain('secret')
+      const revised = (
+        await send({
+          ...command,
+          instruction: '標題短一點',
+          ticket: preview.ticket,
+        })
+      ).json
+      expect(revised.ticket.plan.article.title).toBe('短標')
+      const create = {
+        action: 'create',
+        postId: undefined,
+        ticket: revised.ticket,
+      }
+      expect((await send({ ...create, postId: '8' })).json.error).toBe(
+        'INVALID_CONFIRMATION'
+      )
+      text = '已改動'
+      expect((await send(create)).json.error).toBe('SOURCE_CHANGED')
+      text = '原文第一段\n第二段'
+      f.user.role = 'contributor'
+      expect((await send(create)).status).toBe(403)
+      f.user.role = 'editor'
+      expect(runner).not.toHaveBeenCalled()
+      expect((await send(create)).json).toEqual({
+        id: '10',
+        state: 'draft',
+        photoId: '42',
+      })
+      expect(upload).toHaveBeenCalledTimes(1)
+      expect(createOne.mock.calls[0][0].data).toMatchObject({
+        title: '短標',
+        state: 'draft',
+        heroImage: { connect: { id: '42' } },
+      })
+      expect(runner).toHaveBeenCalledTimes(1)
+    } finally {
+      delete env.ai
+      reader.mockRestore()
+    }
+  })
+  test.each([
+    'https://docs.google.com.example.com/document/d/1',
+    'https://drive.google.com/drive/folders/123',
+    'https://docs.google.com/document/d/abc https://docs.google.com/document/d/def',
+  ])('rejects unsupported or ambiguous links %s', async (instruction) => {
+    expect((await send({ action: 'compose', instruction })).json.error).toBe(
+      'INVALID_LINK'
+    )
+    expect(runner).not.toHaveBeenCalled()
+  })
+  test('Drive requests require live CMS access, disallow token injection and cannot execute writes', async () => {
+    const body = { action: 'drive', query: { op: 'list' } }
+    expect(
+      (await send({ ...body, query: { op: 'list', access_token: 'fake' } }))
+        .status
+    ).toBe(400)
+    expect(
+      (await send({ ...body, query: { op: 'delete', id: '8' } })).status
+    ).toBe(400)
+    f.context.query.Post.findMany.mockResolvedValueOnce([])
+    expect((await send(body)).json.error).toBe('NOT_FOUND')
+    f.user.role = 'contributor'
+    expect((await send(body)).status).toBe(403)
+    expect(runner).not.toHaveBeenCalled()
+  })
+  test('uses unsaved tag IDs for related posts in the existing ACL-filtered search', async () => {
+    const query = f.context.query.Post.findMany
+    query
+      .mockResolvedValueOnce([post])
+      .mockResolvedValueOnce([post])
+      .mockResolvedValueOnce([{ id: '4', title: '報導', tags: [{ id: '77' }] }])
+    expect(
+      (await send({ action: 'suggest', kind: 'related', draft })).json.items
+    ).toEqual([{ id: '4', label: '報導' }])
+    expect(query.mock.calls[2][0].where.AND).toEqual([
+      { createdBy: { id: { equals: '1' } } },
+      expect.objectContaining({ tags: { some: { id: { in: ['77'] } } } }),
+    ])
+    expect(runner).not.toHaveBeenCalled()
+  })
+  test('only sends snapshot text to Gemini and refuses model-proposed writes', async () => {
+    const env = require('../environment-variables').default
+    const { GoogleGenAI } = require('@google/genai')
+    const generateContent = jest
+      .fn()
+      .mockResolvedValueOnce({
+        text: JSON.stringify({ kind: 'summary', text: '草稿摘要' }),
+      })
+      .mockResolvedValueOnce({
+        text: JSON.stringify({ kind: 'publish_post', text: '發布' }),
+      })
+      .mockResolvedValueOnce({
+        text: JSON.stringify({ kind: 'related', text: '' }),
+      })
+    GoogleGenAI.mockImplementation(() => ({ models: { generateContent } }))
+    env.ai = { gemini: { apiKey: 'test', model: 'test' } }
+    try {
+      const body = { action: 'suggest', kind: 'summary', draft }
+      expect((await send(body)).json).toEqual({
+        kind: 'summary',
+        text: '草稿摘要',
+      })
+      expect(
+        JSON.parse(generateContent.mock.calls[0][0].contents).article
+      ).toEqual({
+        title: draft.title,
+        brief: draft.brief,
+        content: draft.content,
+      })
+      const command = { ...body, kind: 'command', instruction: '發布' }
+      expect((await send(command)).status).toBe(400)
+      expect(
+        (await send({ ...command, instruction: '推薦相關文章' })).json.kind
+      ).toBe('related')
+      expect(runner).not.toHaveBeenCalled()
+    } finally {
+      delete env.ai
+    }
+  })
+  test('rejects arbitrary actions, stale previews and stale confirmations', async () => {
+    expect((await send({ action: 'publish_post' })).status).toBe(400)
+    expect(
+      (await send({ ...prepare, updatedAt: '2026-01-01T00:00:00Z' })).status
+    ).toBe(409)
+    const { ticket } = (await send(prepare)).json
+    expect(
+      (await send({ action: 'confirm', ticket, postId: '9' })).json.error
+    ).toBe('INVALID_CONFIRMATION')
+    post.title = '外部變更'
+    expect((await send({ action: 'confirm', ticket })).status).toBe(409)
+    expect(runner).not.toHaveBeenCalled()
+  })
+  test.each(['publish_post', 'schedule_post'])(
+    'only a valid one-time confirmation executes %s',
+    async (operation) => {
+      const options =
+        operation === 'schedule_post'
+          ? { publishTime: '2099-01-01T00:00:00.000Z' }
+          : {}
+      const { ticket } = (await send({ ...prepare, operation, ...options }))
+        .json
+      expect(runner).not.toHaveBeenCalled()
+      const confirm = { action: 'confirm', ticket }
+      expect((await send({ ...confirm, operation })).status).toBe(400)
+      f.user.role = 'contributor'
+      expect((await send(confirm)).status).toBe(403)
+      f.user.role = 'editor'
+      expect((await send(confirm)).json.state).toBe(
+        operation === 'schedule_post' ? 'scheduled' : 'published'
+      )
+      expect((await send(confirm)).json.error).toBe('INVALID_CONFIRMATION')
+      expect(runner).toHaveBeenCalledTimes(1)
+    }
+  )
 })

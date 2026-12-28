@@ -45,6 +45,8 @@ import {
 } from './submission-tools'
 export { ToolError } from './errors'
 export type ToolRuntime = {
+  // Only supplied by the authenticated CMS adapter. Never read from MCP arguments.
+  editorDraft?: import('./assistant-model').EditorDraft
   config: McpConfig
   store: Store
   draftRunner?: DraftRunner
@@ -87,6 +89,16 @@ const descriptors = [
     name,
     description,
   })),
+  {
+    name: 'compose_article',
+    description:
+      '依指令整理所提供的文章文字，回傳草稿標題、前言、內文。僅提供建議，不讀取連結或寫入。',
+  },
+  {
+    name: 'assist_post',
+    description:
+      '讀取可見文章，以 AI 提供純文字摘要（mode=summary）或編輯建議（mode=command，附 instruction）。僅建議，不執行寫入或發布。',
+  },
   {
     name: 'suggest_post_tags',
     description:
@@ -352,7 +364,8 @@ export async function executeTool(
       name as keyof typeof submissionSchemas,
       parsed.data,
       context,
-      identity
+      identity,
+      runtime?.editorDraft
     )
   }
   const ai = Object.prototype.hasOwnProperty.call(aiSchemas, name)
@@ -386,7 +399,14 @@ export async function executeTool(
       throw new ToolError('BUSY')
     const operation = Promise.resolve()
       .then<Record<string, unknown>>(() => {
-        if (ai) return executeAi(name as AiTool, parsed.data, context, identity)
+        if (ai)
+          return executeAi(
+            name as AiTool,
+            parsed.data,
+            context,
+            identity,
+            runtime.editorDraft
+          )
         if (!runtime.draftRunner) throw new ToolError('FEATURE_DISABLED')
         if (editorialWrite(name))
           return executeEditorialWrite(
