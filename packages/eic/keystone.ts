@@ -29,6 +29,7 @@ import type {
 } from './services/member-favorite-stats'
 import express from 'express'
 import { statelessSessions } from '@keystone-6/core/session'
+import { dataServiceHandler } from './services/data-service'
 import { withGoogleAuth } from './services/google-oauth'
 import { ACL } from './type'
 import { createSecurityTelemetry } from './services/security-telemetry'
@@ -408,6 +409,7 @@ export default withGoogleAuth(
 
         // Check if the request is sent by an authenticated user
         if (envVar.accessControlStrategy === ACL.CMS) {
+          app.post('/api/graphql', dataServiceHandler(context))
           // Serve robots.txt only in CMS domain to block all crawlers.
           app.get('/robots.txt', (_, res) => {
             res.type('text/plain')

@@ -32,6 +32,8 @@
     "@keystone-6/core": "5.2.0",
     "@mirrormedia/lilith-core": "3.0.11-beta.9",
     "express": "^4.17.1",
+    "google-auth-library": "^9.14.2",
+    "graphql": "^16.6.0",
     "http-proxy-middleware": "^2.0.3",
     "http2-proxy": "^5.0.53",
     "patch-package": "^6.4.7"
