@@ -2,6 +2,7 @@ import { list } from '@keystone-6/core'
 import { text, timestamp } from '@keystone-6/core/fields'
 import { utils } from '@mirrormedia/lilith-core'
 import { tagEmbeddingService, toVectorLiteral } from '../services/tag-embedding'
+import { expiredRssFilter, isCollector } from '../services/data-service'
 import envVar from '../environment-variables'
 
 const { allowRoles, admin, moderator, editor } = utils.accessControl
@@ -57,10 +58,13 @@ const listConfigurations = list({
   },
   access: {
     operation: {
-      query: allowRoles(admin, moderator, editor),
-      update: allowRoles(admin, moderator, editor),
-      create: allowRoles(admin, moderator, editor),
-      delete: allowRoles(admin),
+      query: (args) => isCollector(args.session) || allowRoles(admin, moderator, editor)(args),
+      update: (args) => isCollector(args.session) || allowRoles(admin, moderator, editor)(args),
+      create: (args) => isCollector(args.session) || allowRoles(admin, moderator, editor)(args),
+      delete: (args) => isCollector(args.session) || allowRoles(admin)(args),
+    },
+    filter: {
+      delete: ({ session }) => isCollector(session) ? expiredRssFilter() : true,
     },
   },
 })
