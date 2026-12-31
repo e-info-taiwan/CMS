@@ -4,7 +4,7 @@
 [Data Services PR #12](https://github.com/e-info-taiwan/data-services/pull/12)
 使用執行環境的 Google ID token。Cloud Build 對 EIC 的兩個 CMS 後台設定以下參數。
 
-- `DATA_SERVICE_SUBJECT` 為 Cloud Run 執行帳號 ga-report 的 Google unique ID，與 Scheduler 呼叫 data-service 的身分分開。
+- `DATA_SERVICE_SUBJECT` 為該環境 Cloud Run 執行帳號的 Google unique ID，與 Scheduler 呼叫 data-service 的身分分開。
 - `DATA_SERVICE_AUDIENCE` 為下表對應的 CMS origin，不含路徑或結尾斜線。
 
 任一參數未設定時，服務帳號認證停用。Google 驗證程式檢查簽章、簽發者與受眾，CMS 另比對固定的 sub 與效期。請勿從請求標頭推導受眾。帶有 cookie 的請求走既有登入流程。
@@ -21,7 +21,12 @@
 | Dev | https://eic-info-cms-dev-1090198686704.asia-east1.run.app |
 | Prod | https://eic-info-cms-prod-1090198686704.asia-east1.run.app |
 
-兩環境目前共用 ga-report。不同 audience 能阻擋跨環境重播，但共用身分仍可分別申請兩種 token。若要隔離兩環境，應拆分執行帳號並同步調整 Cloud Build 的 subject。
+| 環境 | Cloud Run 服務 | 執行帳號（專案 mimetic-sweep-456508-k4） | Google subject |
+| --- | --- | --- | --- |
+| Dev | eic-data-service-dev、eic-ga4-report | eic-data-service-dev | `115619075145499139301` |
+| Prod | eic-data-service-prod | ga-report | `113574746127720878792` |
+
+重建服務時請明確指定對應的執行帳號。Dev 僅需 eic-cms-gql-dev 的 Run Invoker、statics-e-info-dev 的 Storage Object User，以及 MAILCHIMP_API_KEY_DEV、MAILCHIMP_LIST_ID_DAILY_DEV、MAILCHIMP_LIST_ID_WEEKLY_DEV 各自的 Secret Accessor。GA4 報表另需在 Analytics 資源授予檢視權。請勿複製正式站的專案級 IAM 角色或下載私鑰。
 
 ## 維護
 
