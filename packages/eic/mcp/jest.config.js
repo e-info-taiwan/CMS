@@ -7,6 +7,7 @@ module.exports = {
   testMatch: [
     '<rootDir>/mcp/**/*.test.js',
     '<rootDir>/services/google-oauth.test.js',
+    '<rootDir>/services/data-service.test.js',
   ],
   transform: {
     '^.+\\.[jt]sx?$': [

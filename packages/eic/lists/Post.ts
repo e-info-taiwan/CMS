@@ -15,6 +15,7 @@ import {
   virtual,
   json,
 } from '@keystone-6/core/fields'
+import { isPublisher, isCounter } from '../services/data-service'
 import envVar from '../environment-variables'
 import { aiPollHelperService } from '../services/ai-poll-helper'
 import { refreshPostDocumentVector } from '../services/post-vector'
@@ -219,6 +220,14 @@ const filterPostsForAccess = ({
     }
     case 'cms':
     default: {
+      // The counter can execute only the fixed aggregate query.
+      if (isCounter(session)) return true
+      if (isPublisher(session)) {
+        return {
+          state: { equals: PostState.Scheduled },
+          publishTime: { lt: new Date().toISOString() },
+        }
+      }
       const role = session?.data?.role
       const userId = session?.itemId ?? session?.data?.id
 
@@ -691,8 +700,11 @@ const listConfigurations = list({
   },
   access: {
     operation: {
-      query: allowRoles(admin, moderator, editor, contributor),
-      update: allowRoles(admin, moderator, editor, contributor),
+      query: (args) =>
+        isPublisher(args.session) || isCounter(args.session) ||
+        allowRoles(admin, moderator, editor, contributor)(args),
+      update: (args) =>
+        isPublisher(args.session) || allowRoles(admin, moderator, editor, contributor)(args),
       create: allowRoles(admin, moderator, editor, contributor),
       delete: allowRoles(admin),
     },

@@ -45,10 +45,16 @@ steps:
         set -euo pipefail
         # read cloud run service names from substitution variable
         IFS=',' read -r -a cloud_runs <<< "$_CLOUD_RUN_SERVICE_NAMES"
-        for cr in "${cloud_runs[@]}"
+        for cr in "$${cloud_runs[@]}"
         do
-          # deploy cloud run service iteratively
-          gcloud run deploy "$cr" --image gcr.io/$PROJECT_ID/$_IMAGE_NAME:${BRANCH_NAME}_${SHORT_SHA} --region asia-east1
+          # Pin ga-report's Google subject and the environment-specific audience.
+          deploy_args=(--image "gcr.io/$PROJECT_ID/$_IMAGE_NAME:${BRANCH_NAME}_${SHORT_SHA}" --region asia-east1)
+          case "$PROJECT_ID/$$cr" in
+            mimetic-sweep-456508-k4/eic-info-cms-dev|mimetic-sweep-456508-k4/eic-info-cms-prod)
+              deploy_args+=("--update-env-vars=DATA_SERVICE_SUBJECT=113574746127720878792,DATA_SERVICE_AUDIENCE=https://$${cr}-1090198686704.asia-east1.run.app")
+              ;;
+          esac
+          gcloud run deploy "$$cr" "$${deploy_args[@]}"
         done
 
   # Push container image to registry to update the latest one

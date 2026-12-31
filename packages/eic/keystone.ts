@@ -30,6 +30,7 @@ import type {
 } from './services/member-favorite-stats'
 import express from 'express'
 import { statelessSessions } from '@keystone-6/core/session'
+import { dataServiceHandler } from './services/data-service'
 import { withGoogleAuth } from './services/google-oauth'
 import { ACL } from './type'
 import { registerMcpRoutes } from './mcp'
@@ -413,6 +414,9 @@ const keystoneConfig = withGoogleAuth(
         // Set to 50mb because DraftJS Editor playload could be really large
         const jsonBodyParser = express.json({ limit: '50mb' })
         app.use(jsonBodyParser)
+        if (envVar.accessControlStrategy === ACL.CMS) {
+          app.post('/api/graphql', dataServiceHandler(context))
+        }
 
         // Check if the request is sent by an authenticated user
         if (envVar.accessControlStrategy === ACL.CMS) {
