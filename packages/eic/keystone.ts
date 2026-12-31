@@ -2,6 +2,7 @@ import { config, graphql } from '@keystone-6/core'
 import { listDefinition as lists } from './lists'
 import appConfig from './config'
 import { createPreviewMiniApp } from './express-mini-apps/preview/app'
+import { registerPublicPages } from './express-mini-apps/public-pages'
 import envVar from './environment-variables'
 import {
   applyPostTagCandidates,
@@ -406,6 +407,7 @@ const keystoneConfig = withGoogleAuth(
         data: { status: 'healthy' },
       },
       extendExpressApp: (app, context) => {
+        if (envVar.accessControlStrategy === ACL.CMS) registerPublicPages(app)
         registerMcpRoutes(app, context, mcpConfig, undefined, mcpConfig.writeEnabled ? createDraftRunner(keystoneConfig, context.prisma) : undefined)
         // This middleware is available in Express v4.16.0 onwards
         // Set to 50mb because DraftJS Editor playload could be really large

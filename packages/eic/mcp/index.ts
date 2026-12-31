@@ -1,4 +1,5 @@
 import express from 'express'
+import { connectionGuide } from './connection-guide'
 import { assistantPath, registerAssistant } from './assistant'
 import * as cookie from 'cookie'
 import type { KeystoneContext } from '@keystone-6/core/types'
@@ -47,7 +48,12 @@ function scalar(value: unknown): string {
     throw new InvalidRequestError('Invalid parameter')
   return value
 }
-function page(res: express.Response, title: string, body: string) {
+function page(
+  res: express.Response,
+  title: string,
+  body: string,
+  images = false
+) {
   // no-referrer makes browser form POSTs send Origin: null, including to this
   // same origin. Preserve the origin for our CSRF check while still suppressing
   // Referer on cross-origin navigation. API and redirect responses keep the
@@ -55,7 +61,8 @@ function page(res: express.Response, title: string, body: string) {
   res.setHeader('Referrer-Policy', 'same-origin')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" +
+      (images ? "; img-src 'self'" : '')
   )
   res.setHeader('X-Frame-Options', 'DENY')
   res
@@ -532,12 +539,38 @@ export function registerMcpRoutes(
     })
   )
 
+  router.use(
+    '/mcp-connections/guide',
+    wrap(async (req, res, next) => {
+      if (!(await userFor(req, res))) {
+        res.sendStatus(403)
+        return
+      }
+      next()
+    }),
+    express.static('mcp/guide', { index: false, redirect: false })
+  )
   router.get(
     '/mcp-connections',
     wrap(async (req, res) => {
       const user = await userFor(req, res)
       if (!user) {
         res.redirect('/api/auth/google/start?from=%2Fmcp-connections')
+        return
+      }
+      const grants = (await store.grants<Grant>(user.id)).filter(
+        (row) => !row.payload.revoked
+      )
+      if (!grants.length && !(await store.hasGrantHistory(user.id))) {
+        page(
+          res,
+          '我的 MCP 連線',
+          `<p>${esc(user.email)}</p>${connectionGuide(
+            config.resource,
+            req.query.guide
+          )}<p><a href="/">返回 CMS</a></p>`,
+          true
+        )
         return
       }
       const nonce = randomToken(),
@@ -549,9 +582,6 @@ export function registerMcpRoutes(
         path: '/',
         maxAge: 600000,
       })
-      const grants = (await store.grants<Grant>(user.id)).filter(
-        (row) => !row.payload.revoked
-      )
       const sections = grants
         .map(
           (row) =>

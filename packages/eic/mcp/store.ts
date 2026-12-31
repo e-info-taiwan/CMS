@@ -11,6 +11,7 @@ export type Store = {
   consume(key: string): Promise<boolean>
   update<T>(key: string, payload: T): Promise<void>
   transaction<T>(fn: (store: Store) => Promise<T>): Promise<T>
+  hasGrantHistory(userId: string): Promise<boolean>
   grants<T>(userId: string): Promise<Array<Stored<T>>>
   rate(key: string, limit: number, seconds: number): Promise<boolean>
   revokeAll(userId: string): Promise<void>
@@ -83,6 +84,13 @@ export class PostgresStore implements Store {
     return this.sql.$transaction((tx) => fn(new PostgresStore(tx)), {
       timeout: 5000,
     })
+  }
+  async hasGrantHistory(userId: string) {
+    const rows = await this.sql.$queryRawUnsafe<Array<{ found: boolean }>>(
+      `SELECT EXISTS (SELECT 1 FROM "McpRecord" WHERE kind='grant' AND payload->>'userId'=$1) AS found`,
+      userId
+    )
+    return rows[0].found
   }
   async grants<T>(userId: string) {
     return this.sql.$queryRawUnsafe<Array<Stored<T>>>(

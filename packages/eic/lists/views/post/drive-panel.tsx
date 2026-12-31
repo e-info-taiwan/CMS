@@ -242,6 +242,9 @@ export function DrivePanel({ postId }: { postId: string }) {
           <p>
             請用 CMS
             登入帳號授權檢視及下載可存取的雲端硬碟檔案。授權後回到此處重新整理。
+            <a href="/privacy" target="_blank" rel="noreferrer">
+              隱私權政策
+            </a>
           </p>
           <a href={auth} target="_blank" rel="noopener noreferrer">
             前往 Google 授權

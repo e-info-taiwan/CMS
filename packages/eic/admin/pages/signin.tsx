@@ -118,6 +118,19 @@ export default function SigninPage() {
             >
               使用 Google 帳號登入
             </Button>
+            <nav
+              aria-label="關於 e-info CMS"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 16,
+                fontSize: 14,
+              }}
+            >
+              <a href="/about">應用程式首頁</a>
+              <a href="/privacy">隱私權政策</a>
+              <a href="/terms">服務條款</a>
+            </nav>
           </Stack>
         </Box>
       </Center>

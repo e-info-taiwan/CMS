@@ -36,6 +36,8 @@ const { browserHandoff } = require('./browser-handoff')
 function request(app, method, url, { body, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const socket = new Duplex({
+      // The in-memory socket has no network drain loop for streamed PNGs.
+      writableHighWaterMark: 256 * 1024,
       read() {
         /* The test pushes request input below. */
       },
@@ -1959,6 +1961,77 @@ describe('CMS editor assistant', () => {
       )
       expect((await send(confirm)).json.error).toBe('INVALID_CONFIRMATION')
       expect(runner).toHaveBeenCalledTimes(1)
+    }
+  )
+})
+
+describe('MCP connection guide', () => {
+  const headers = { cookie: 'cms-test-session=valid' }
+  test.each([
+    ['', '新增 MCP 伺服器', 2],
+    ['?guide=claude', 'Add custom connector', 3],
+    ['?guide=other', '我想要裝自訂的 MCP 伺服器', 0],
+  ])('first connection %s', async (query, label, count) => {
+    const f = setup()
+    await f.store.put(
+      'another',
+      'grant',
+      { userId: '2' },
+      new Date(Date.now() + 60000)
+    )
+    const result = await request(f.app, 'GET', '/mcp-connections' + query, {
+      headers,
+    })
+    expect(result.status).toBe(200)
+    expect(result.text).toContain(label)
+    expect(result.text).toContain(config.resource)
+    expect(result.text).not.toContain('撤銷我的所有')
+    expect(result.headers['content-security-policy']).toContain(
+      "img-src 'self'"
+    )
+    const images = [...result.text.matchAll(/<img [^>]*src="([^"]+)"/g)]
+    expect(images).toHaveLength(count)
+    for (const [, src] of images) {
+      const image = await request(f.app, 'GET', src, { headers })
+      expect(image.headers['content-type']).toBe('image/png')
+      expect(image.status).toBe(200)
+    }
+  })
+  test('requires sign-in for the guide and images', async () => {
+    const f = setup()
+    expect(
+      (await request(f.app, 'GET', '/mcp-connections?guide=claude')).status
+    ).toBe(302)
+    expect(
+      (await request(f.app, 'GET', '/mcp-connections/guide/chatgpt-add.png'))
+        .status
+    ).toBe(403)
+  })
+  test.each(['active', 'revoked', 'expired'])(
+    'existing %s grant keeps management view',
+    async (state) => {
+      const f = setup()
+      await f.store.put(
+        'grant:1',
+        'grant',
+        {
+          userId: '1',
+          clientName: 'Client A',
+          createdAt: new Date().toISOString(),
+          revoked: state === 'revoked',
+        },
+        new Date(Date.now() + (state === 'expired' ? -60000 : 60000))
+      )
+      const result = await request(
+        f.app,
+        'GET',
+        '/mcp-connections?guide=claude',
+        { headers }
+      )
+      expect(result.text).not.toContain('第一次連線')
+      expect(result.text).toContain(
+        state === 'active' ? '撤銷此連線' : '目前沒有有效連線'
+      )
     }
   )
 })

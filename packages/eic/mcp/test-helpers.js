@@ -57,6 +57,11 @@ class MemoryStore {
       release()
     }
   }
+  async hasGrantHistory(userId) {
+    return [...this.rows.values()].some(
+      (row) => row.kind === 'grant' && row.payload.userId === userId
+    )
+  }
   async grants(userId) {
     return [...this.rows.values()]
       .filter(

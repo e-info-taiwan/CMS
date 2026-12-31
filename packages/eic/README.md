@@ -19,6 +19,18 @@ cloud runs:
 ## Environment Variables
 關於 lilith-readr 中使用到哪些環境變數，可以至 [`environment-variables.ts`](https://github.com/mirror-media/Lilith/blob/main/packages/readr/environment-variables.ts) 查看。
 
+### Google OAuth 公開頁面
+
+當 `ACCESS_CONTROL_STRATEGY=cms`（預設值）時，Express 會在後台登入檢查前提供三個公開頁面。文案與樣式位於 [public-pages.ts](express-mini-apps/public-pages.ts)。
+
+| Google Auth Platform 品牌欄位 | Dev 驗收網址 |
+| --- | --- |
+| 應用程式首頁 | https://cms-dev.e-info.org.tw/about |
+| 應用程式隱私權政策連結 | https://cms-dev.e-info.org.tw/privacy |
+| 應用程式服務條款連結 | https://cms-dev.e-info.org.tw/terms |
+
+部署後使用無痕視窗逐頁確認可直接閱讀、導覽連結可用，並確認 `/` 仍要求登入。正式設定品牌前，請核對資料使用、保留與刪除規範、支援信箱和正式 CMS 網域上的三個網址。部署程式不會自動更新 Google 的發布狀態。
+
 ### Google OAuth 登入設定
 CMS 後台採用 Google OAuth 2.0（Authorization Code + PKCE + OIDC `nonce` 驗證）登入，並比對 `User` list 中的 `email` 與 `role` 權限：
 

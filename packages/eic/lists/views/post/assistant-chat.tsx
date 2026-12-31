@@ -367,6 +367,14 @@ export function Chat({
         )}
         {auth && (
           <p>
+            <small>
+              授權範圍包含此帳號可查看及下載的所有 Drive 檔案。啟用 AI
+              時，預覽會將文件名稱與文字傳給 Gemini。
+              <a href="/privacy" target="_blank" rel="noreferrer">
+                隱私權政策
+              </a>
+            </small>
+            <br />
             <a target="_blank" rel="noreferrer" href={auth.url}>
               授權讀取 Google 雲端硬碟 ↗
             </a>
